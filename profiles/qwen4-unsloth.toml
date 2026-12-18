@@ -20,10 +20,15 @@ scale = 0.90
 
 [stable]
 quantum_steps = 8
-low_water = 0.75
-# On this machine a cache miss costs about 1 s per 1,300 tokens; drop
-# rarely and in large jumps.
-drop_low_water = 0.5
+# Qwen4-35B-A3B is a hybrid (mostly recurrent) model. llama.cpp can only
+# resume from context checkpoints (min spacing 8192, created at prompt
+# ends), so ANY change to earlier history recomputes from token ~163 -
+# about the whole compacted prompt (~1 s per 1,300 tokens here). Measured
+# 2026-12-18: every boundary move kept exactly 174 cached tokens.
+# So compact rarely and deeply: recompute per token of growth is roughly
+# size_after / (goal - size_after). Masking and dropping cost the same.
+low_water = 0.4
+drop_low_water = 0.4
 
 [tools]
 read = ["read"]

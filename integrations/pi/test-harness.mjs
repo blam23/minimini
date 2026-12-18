@@ -10,10 +10,18 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
-import ext from "./minimini.ts";
 
 const built = fileURLToPath(new URL(`../../target/release/minimini${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const BIN = process.env.MINIMINI_BIN || (existsSync(built) ? built : "minimini");
+// Pin the harness's own settings (env beats minimini.local.json).
+Object.assign(process.env, {
+	MINIMINI_BIN: BIN,
+	MINIMINI_CONFIG: fileURLToPath(new URL("../../profiles/default.toml", import.meta.url)),
+	MINIMINI_TRIGGER: "0.6",
+	MINIMINI_TARGET: "0.45",
+	MINIMINI_DEBUG: "1",
+});
+const { default: ext } = await import("./minimini.ts");
 const steps = Number(process.argv[2] ?? 300);
 const WINDOW = 32768;
 

@@ -158,6 +158,11 @@ export default function (pi: ExtensionAPI) {
 
 		try {
 			const { out, report } = await runCompactor(payload, args, ctx.signal);
+			// Nothing to do yet (under the goal, no boundaries): leave Pi's list
+			// untouched and keep using the fast path.
+			if (report && report.cutoff_step === 0 && report.drop_step === 0 && report.tokens_after === report.tokens_before) {
+				return;
+			}
 			const parsed = JSON.parse(out) as { messages: typeof event.messages };
 			// Notify only when a boundary moves (that is when the prompt cache
 			// is invalidated); every other request reuses the same prefix.
