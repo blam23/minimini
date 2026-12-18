@@ -87,6 +87,15 @@ for (let len = 2; len <= all.length; len++) {
 	}
 	prev = res.messages;
 }
+// Reload: boundaries are forgotten, and Pi's usage reports the last
+// (compacted) request while the raw history is far larger. Must still compact.
+for (const h of handlers.session_start ?? []) await h({ type: "session_start" }, {});
+{
+	const res = await handlers.context[0]({ type: "context", messages: structuredClone(all) }, ctx(1000));
+	assert.ok(res, "after reload, a large history must still be compacted");
+	assert.ok(modelChars(res.messages) / 3 < WINDOW, "after reload the request must fit the window");
+	console.log("reload check: ok");
+}
 assert.equal(notes.filter((n) => n.startsWith("warning")).length, 0, notes.join("\n"));
 console.log(
 	`calls ${calls}, compactions ${spawned}, prefix stable ${stableChecks}, prefix moved ${moves}, avg ${(totalMs / calls).toFixed(1)} ms/call`,

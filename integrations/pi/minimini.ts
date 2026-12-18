@@ -126,6 +126,25 @@ function runCompactor(payload: string, args: string[], signal?: AbortSignal): Pr
 	});
 }
 
+/** Characters of message content the model sees (text, reasoning, tool
+ * calls and results), ignoring Pi metadata such as usage and timestamps. */
+function visibleChars(messages: unknown[]): number {
+	let n = 0;
+	for (const m of messages as Array<Record<string, unknown>>) {
+		const c = m.content;
+		if (typeof c === "string") n += c.length;
+		else if (Array.isArray(c)) {
+			for (const p of c as Array<Record<string, unknown>>) {
+				if (typeof p.text === "string") n += p.text.length;
+				if (typeof p.thinking === "string") n += p.thinking.length;
+				if (p.arguments !== undefined) n += JSON.stringify(p.arguments).length;
+			}
+		}
+		for (const k of ["output", "summary", "command"]) if (typeof m[k] === "string") n += (m[k] as string).length;
+	}
+	return n;
+}
+
 export default function (pi: ExtensionAPI) {
 	// Boundaries from the previous call; undefined until compaction starts.
 	let prevCutoff: number | undefined;
@@ -144,8 +163,14 @@ export default function (pi: ExtensionAPI) {
 		if (!window) return;
 
 		const payload = JSON.stringify({ messages: event.messages });
-		const usage = ctx.getContextUsage();
-		const used = usage?.tokens ?? payload.length / 4;
+		// Size of what is about to be sent. Pi's getContextUsage() reports the
+		// LAST request, which minimini already shrank, while Pi's stored
+		// history keeps growing - so after a reload/restart (no saved
+		// boundaries) usage alone would skip compaction and overflow the
+		// window. Estimate the outgoing size directly (~3 chars per token,
+		// erring high) and take the larger.
+		const estimate = visibleChars(event.messages) / 3;
+		const used = Math.max(ctx.getContextUsage()?.tokens ?? 0, estimate);
 		// Fast path: below the trigger and not yet compacting — no process spawn.
 		if (prevCutoff === undefined && used < window * TRIGGER) return;
 
