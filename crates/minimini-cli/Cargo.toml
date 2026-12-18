@@ -1,0 +1,19 @@
+[package]
+name = "minimini-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "minimini"
+path = "src/main.rs"
+
+[features]
+default = []
+hf = ["minimini-core/hf"]
+
+[dependencies]
+minimini-core.workspace = true
+serde_json.workspace = true
+clap.workspace = true

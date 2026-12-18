@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+minimini-core = { path = "crates/minimini-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
+memchr = "2"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+foldhash = "0.1"
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+
+[profile.bench]
+inherits = "release"

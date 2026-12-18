@@ -1,0 +1,58 @@
+mode = "stable"
+safety_margin = 0.05
+message_overhead = 4
+window_steps = 10
+
+[stable]
+quantum_steps = 8
+low_water = 0.75
+
+[tools]
+read = ["read", "read_file", "view", "cat", "open_file", "Read"]
+write = ["write", "edit", "write_file", "edit_file", "apply_patch", "str_replace", "str_replace_editor", "create_file", "Write", "Edit", "MultiEdit"]
+shell = ["bash", "shell", "exec", "run", "run_command", "terminal", "Bash"]
+path_keys = ["path", "file_path", "filePath", "filename", "file"]
+command_keys = ["command", "cmd", "script"]
+exclude = []
+
+[note]
+enabled = true
+max_files = 40
+max_commands = 20
+
+[tokens]
+scale = 1.0
+digit_group = 3
+
+[[stages]]
+type = "normalize"
+collapse_repeats = 3
+squeeze_blank = true
+
+[[stages]]
+type = "dedup"
+superseded_calls = true
+identical_outputs = true
+min_tokens = 32
+
+[[stages]]
+type = "thinking"
+keep_last = 1
+
+[[stages]]
+type = "mask"
+min_tokens = 48
+max_refs = 8
+arg_max_chars = 300
+
+[[stages]]
+type = "truncate"
+max_tokens = 2000
+head_lines = 40
+tail_lines = 60
+error_context = 2
+max_error_lines = 20
+
+[[stages]]
+type = "drop_oldest"
+disabled = false
