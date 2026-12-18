@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg">
+    <img alt="minimini: fast, LLM-free context compaction" src="assets/wordmark-light.svg" width="560">
+  </picture>
+</p>
+
 # minimini
 
 Fast, LLM-free compaction of agent conversation histories, aimed at local
