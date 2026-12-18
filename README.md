@@ -73,3 +73,7 @@ To add a stage, implement `stages::Stage` and register it in
 
 On Windows, build from PowerShell or cmd. Git Bash's `link.exe` shadows the
 MSVC linker.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

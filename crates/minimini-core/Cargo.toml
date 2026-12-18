@@ -4,6 +4,7 @@ description = "Fast, LLM-free compaction of agent conversation histories"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [features]
