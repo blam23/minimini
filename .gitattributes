@@ -1,0 +1,19 @@
+# Normalise line endings to LF in the repo regardless of platform
+* text=auto eol=lf
+
+*.rs    text diff=rust
+*.toml  text
+*.md    text diff=markdown
+*.json  text
+*.jsonl text
+*.ts    text
+
+# Windows scripts keep CRLF
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+
+# Binary
+*.png   binary
+*.gz    binary
+*.zst   binary

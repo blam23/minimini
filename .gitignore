@@ -1,0 +1,22 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Windows debug symbols
+*.pdb
+
+# Profiling / benchmark output
+/flamegraph.svg
+/perf.data*
+/criterion/
+
+# Local test corpora (real sessions stay local - never commit them)
+/corpus/
+*.local.jsonl
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
