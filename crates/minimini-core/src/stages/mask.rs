@@ -16,6 +16,16 @@ impl Stage for Mask {
     }
 
     fn run(&self, cx: &mut Ctx<'_, '_>) {
+        let budget = (cx.goal as f64 * self.0.pin_max_fraction) as u64;
+        let mut used = 0u64;
+        for i in cx.recent_file_reads(self.0.pin_files, self.0.pin_max_tokens) {
+            let t = cx.conv.items[i].tokens as u64;
+            if used + t > budget {
+                break;
+            }
+            used += t;
+            cx.conv.items[i].pinned = true;
+        }
         let items = cx.item_range(cx.old_region());
         for i in items {
             if cx.done() {
@@ -27,10 +37,15 @@ impl Stage for Mask {
             let it = &cx.conv.items[i];
             match it.kind {
                 Kind::ToolResult => {
-                    if it.tokens < self.0.min_tokens || it.text().starts_with("[minimini:") {
+                    if it.pinned || it.tokens < self.0.min_tokens || it.text().starts_with("[minimini:") {
                         continue;
                     }
-                    let s = text::stub("output elided", it.text(), it.tokens, self.0.max_refs);
+                    let reason = if cx.is_read(i) {
+                        "output elided; re-read the file before editing it"
+                    } else {
+                        "output elided"
+                    };
+                    let s = text::stub(reason, it.text(), it.tokens, self.0.max_refs);
                     if (s.len() as u64) < it.text().len() as u64 {
                         cx.set(i, s);
                     }

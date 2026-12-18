@@ -159,11 +159,14 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const { out, report } = await runCompactor(payload, args, ctx.signal);
 			const parsed = JSON.parse(out) as { messages: typeof event.messages };
+			// Notify only when a boundary moves (that is when the prompt cache
+			// is invalidated); every other request reuses the same prefix.
+			const moved = report && (report.cutoff_step !== prevCutoff || report.drop_step !== prevDrop);
 			if (report) {
 				prevCutoff = report.cutoff_step;
 				prevDrop = report.drop_step;
 			}
-			if (DEBUG && report) {
+			if (DEBUG && report && moved) {
 				ctx.ui.notify(
 					`minimini: ${report.tokens_before} → ${report.tokens_after} tokens (cutoff ${report.cutoff_step}, drop ${report.drop_step}, ${(report.micros / 1000).toFixed(1)} ms${report.stability_broken ? ", cache prefix moved" : ""})`,
 					"info",

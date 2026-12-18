@@ -265,6 +265,15 @@ pub struct MaskConfig {
     pub max_refs: usize,
     /// Tool-call argument string values longer than this are shortened.
     pub arg_max_chars: usize,
+    /// Keep the latest read of this many most recently touched (read or
+    /// written) files unmasked, so the model can still edit them. Editing
+    /// needs exact text; a masked read makes edits fail.
+    pub pin_files: usize,
+    /// ...unless that read is larger than this.
+    pub pin_max_tokens: u32,
+    /// Total pinned content stays under this fraction of the goal (most
+    /// recently touched files first), so pins cannot crowd out headroom.
+    pub pin_max_fraction: f64,
 }
 
 impl Default for MaskConfig {
@@ -273,6 +282,9 @@ impl Default for MaskConfig {
             min_tokens: 48,
             max_refs: 8,
             arg_max_chars: 300,
+            pin_files: 3,
+            pin_max_tokens: 6000,
+            pin_max_fraction: 0.15,
         }
     }
 }

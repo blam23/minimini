@@ -66,6 +66,9 @@ pub struct Item<'a> {
     pub tool_name: Option<Cow<'a, str>>,
     /// For a tool result: index of the matching tool-call item.
     pub call_item: Option<u32>,
+    /// Set by stages for content that must survive (e.g. the latest read of
+    /// a file being worked on); later stages and step dropping respect it.
+    pub pinned: bool,
 }
 
 impl Item<'_> {
@@ -136,6 +139,7 @@ impl<'a> Conversation<'a> {
         for it in &mut self.items {
             it.edit = None;
             it.tokens = it.tokens_orig;
+            it.pinned = false;
         }
     }
 

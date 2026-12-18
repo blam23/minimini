@@ -147,6 +147,52 @@ impl<'c, 'a> Ctx<'c, 'a> {
         }
     }
 
+    /// Whether this tool result came from a file-reading tool.
+    pub fn is_read(&self, item: usize) -> bool {
+        let it = &self.conv.items[item];
+        it.tool_name.as_deref().is_some_and(|n| self.tools.read.iter().any(|r| r == n))
+    }
+
+    /// File path argument of the tool call behind a result, if any.
+    pub fn result_path(&self, item: usize) -> Option<String> {
+        let call = self.conv.items[item].call_item? as usize;
+        let args: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&self.conv.items[call].orig).ok()?;
+        self.tools.path_keys.iter().find_map(|k| args.get(k)?.as_str().map(str::to_owned))
+    }
+
+    /// Latest read result of each of the `k` most recently touched files,
+    /// judged only from messages before the horizon (so a stable prefix
+    /// does not depend on later content).
+    pub fn recent_file_reads(&self, k: usize, max_tokens: u32) -> Vec<usize> {
+        if k == 0 {
+            return Vec::new();
+        }
+        let tools = self.tools;
+        let mut touched: Vec<String> = Vec::new();
+        let mut latest_read: Vec<(String, usize)> = Vec::new();
+        for i in self.results_in(0..self.horizon).into_iter().rev() {
+            let Some(name) = self.conv.items[i].tool_name.as_deref() else { continue };
+            let read = tools.read.iter().any(|r| r == name);
+            if !read && !tools.write.iter().any(|w| w == name) {
+                continue;
+            }
+            let Some(path) = self.result_path(i) else { continue };
+            if !touched.contains(&path) {
+                touched.push(path.clone());
+            }
+            if read && !latest_read.iter().any(|(p, _)| *p == path) {
+                latest_read.push((path, i));
+            }
+        }
+        touched
+            .iter()
+            .take(k)
+            .filter_map(|p| latest_read.iter().find(|(q, _)| q == p).map(|&(_, i)| i))
+            .filter(|&i| self.conv.items[i].tokens_orig <= max_tokens)
+            .collect()
+    }
+
     /// Indices of tool-result items in `msgs`, oldest first.
     pub fn results_in(&self, msgs: Range<usize>) -> Vec<usize> {
         self.item_range(msgs)

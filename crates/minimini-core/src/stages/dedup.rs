@@ -82,6 +82,13 @@ impl Stage for Dedup {
             } else {
                 continue;
             };
+            let hinted;
+            let reason = if cx.is_read(i) {
+                hinted = format!("{reason}; re-read the file before editing it");
+                hinted.as_str()
+            } else {
+                reason
+            };
             let s = text::stub(reason, it.text(), it.tokens, STUB_REFS);
             // A stub can outweigh a small result (it carries refs and the
             // first error); only replace when it actually saves tokens.

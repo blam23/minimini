@@ -228,6 +228,7 @@ fn build<'a>(
                 call_id: None,
                 tool_name: None,
                 call_item: None,
+                pinned: false,
             });
             conv.items.len() - 1
         };

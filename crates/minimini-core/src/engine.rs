@@ -276,7 +276,22 @@ impl Compactor {
                     name: "drop_steps",
                     ..Default::default()
                 };
-                for m in 0..ds {
+                // Steps holding pinned content (and their tool calls) stay.
+                let mut keep = vec![false; ds];
+                for it in conv.items.iter().filter(|i| i.pinned) {
+                    let call_msg = it
+                        .call_item
+                        .map_or(it.msg as usize, |c| conv.items[c as usize].msg as usize);
+                    let mut m = call_msg;
+                    while m < ds && (m == call_msg || conv.messages[m].role == Role::Tool) {
+                        keep[m] = true;
+                        m += 1;
+                    }
+                }
+                for (m, kept) in keep.iter().enumerate() {
+                    if *kept {
+                        continue;
+                    }
                     let msg = &mut conv.messages[m];
                     if matches!(msg.role, Role::Assistant | Role::Tool) && !msg.dropped {
                         msg.dropped = true;
