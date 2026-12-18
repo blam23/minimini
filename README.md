@@ -125,6 +125,7 @@ Measured on synthetic sessions:
 - `integrations/pi`: the Pi extension and a mock-Pi test harness (Node 22.6+).
 - `profiles/`: TOML presets.
 - `assets/`: logo; regenerate with `python assets/make_logo.py`.
+- `docs/`: the GitHub Pages site; deployed by `.github/workflows/pages.yml`.
 
 To add a stage, implement `stages::Stage` and register it in
 `stages::build` and `config::StageConfig`.

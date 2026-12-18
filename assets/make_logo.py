@@ -76,6 +76,22 @@ def icon(size: int = 512) -> str:
 """
 
 
+def mark() -> str:
+    """Just the shrinking m's, no background tile; tight viewBox."""
+    r, h, stroke, gap = 42, 180, 40, 30
+    pad = 16  # breathing room for the drop shadow
+    row, right = mms(pad, pad + h, r, h, stroke, gap)
+    width, height = right + 2 * pad, h + 2 * pad
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width:.0f} {height:.0f}">
+  <title>minimini</title>
+  <defs>{gradient(pad, pad + right)}{shadow(8, 8, 0.35)}</defs>
+  <g fill="none" stroke="url(#g)" stroke-linecap="round" stroke-linejoin="round" filter="url(#s)">
+    {row}
+  </g>
+</svg>
+"""
+
+
 def wordmark(dark: bool) -> str:
     """Shrinking m's plus the name, for the README header."""
     w, hgt = 1000, 260
@@ -101,6 +117,7 @@ def wordmark(dark: bool) -> str:
 
 if __name__ == "__main__":
     (OUT / "logo.svg").write_text(icon(), encoding="utf-8", newline='\n')
+    (OUT / "mark.svg").write_text(mark(), encoding="utf-8", newline='\n')
     (OUT / "wordmark-light.svg").write_text(wordmark(dark=False), encoding="utf-8", newline='\n')
     (OUT / "wordmark-dark.svg").write_text(wordmark(dark=True), encoding="utf-8", newline='\n')
     print("wrote", ", ".join(p.name for p in sorted(OUT.glob("*.svg"))))
