@@ -281,3 +281,23 @@ fn config_from_toml() {
     assert_eq!(c.stages.len(), 1);
     assert!(Config::from_toml("bogus = 1").is_err());
 }
+
+#[test]
+fn stages_never_grow_items() {
+    // Small, identical, ref-heavy outputs: a stub would be larger than the
+    // original, so no stage may report negative savings.
+    let small = "see src/a/b.rs:1 src/c/d.rs:2 src/e/f.rs:3 lib/g.rs:4 E0308 TS2322 and src/h/i.rs:5";
+    let mut msgs = vec![serde_json::json!({"role": "user", "content": "task"})];
+    for i in 0..40 {
+        msgs.push(serde_json::json!({"role": "assistant", "content": null,
+            "tool_calls": [{"id": format!("c{i}"), "type": "function", "function": {"name": "bash", "arguments": format!("{{\"command\":\"echo {i}\"}}")}}]}));
+        msgs.push(serde_json::json!({"role": "tool", "tool_call_id": format!("c{i}"), "content": small}));
+    }
+    let input = Value::Array(msgs).to_string();
+    for mode in [Mode::Budget, Mode::Stable] {
+        let (_, rep) = run(&input, mode, Target::Ratio(0.5), None);
+        for s in &rep.stages {
+            assert!(s.saved >= 0, "{mode:?} {}: {rep:?}", s.name);
+        }
+    }
+}

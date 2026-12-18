@@ -83,7 +83,11 @@ impl Stage for Dedup {
                 continue;
             };
             let s = text::stub(reason, it.text(), it.tokens, STUB_REFS);
-            cx.set(i, s);
+            // A stub can outweigh a small result (it carries refs and the
+            // first error); only replace when it actually saves tokens.
+            if cx.counter.count(&s) < it.tokens {
+                cx.set(i, s);
+            }
         }
     }
 }

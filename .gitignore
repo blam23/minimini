@@ -20,3 +20,6 @@
 *.swp
 .DS_Store
 Thumbs.db
+
+# Raw conversation samples (local only)
+/raw_context_samples/
