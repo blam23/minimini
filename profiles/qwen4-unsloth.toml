@@ -1,0 +1,31 @@
+# Qwen4-35B-A3B (UD-IQ2_M) served by Unsloth Studio / llama.cpp, driven by Pi.
+#
+# Calibrated 2026-12-18 against 38 real requests from a Pi session, using the
+# server's own prompt-token counts:
+#   real growth = 0.902 * heuristic + 20.7 tokens per message
+#   (median per-request error 1.9%, p90 7.4%)
+# The per-message cost is high because the Qwen4 template renders role
+# markers, an empty <think></think> on every assistant turn, and XML-wrapped
+# tool calls.
+#
+# The server runs with preserve_thinking=true, so all past reasoning is
+# resent on every request. Dropping old reasoning saves real tokens.
+
+mode = "stable"
+message_overhead = 21
+
+[tokens]
+scale = 0.90
+# digit_group stays at the default (3): the scale above was fitted with it.
+
+[stable]
+quantum_steps = 8
+low_water = 0.75
+# On this machine a cache miss costs about 1 s per 1,300 tokens; drop
+# rarely and in large jumps.
+drop_low_water = 0.5
+
+[tools]
+read = ["read"]
+write = ["write", "edit"]
+shell = ["bash"]

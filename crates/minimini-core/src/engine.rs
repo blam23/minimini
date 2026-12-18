@@ -170,9 +170,12 @@ impl Compactor {
                             // stub), so long sessions also drop whole steps
                             // before a second boundary `d <= k`.
                             if k > 0 && res.0 > tgt {
-                                d = self.choose_drop(conv, res.0, tgt, k, q, d);
+                                // Drops rewrite the start of the history (a
+                                // full prefix-cache miss), so aim lower.
+                                let tgt_d = (goal as f64 * self.cfg.stable.drop_low_water) as u64;
+                                d = self.choose_drop(conv, res.0, tgt_d, k, q, d);
                                 res = self.attempt(conv, before, goal, k, d);
-                                while res.0 > tgt && d < k {
+                                while res.0 > tgt_d && d < k {
                                     d = next(d, k);
                                     res = self.attempt(conv, before, goal, k, d);
                                 }

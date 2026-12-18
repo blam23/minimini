@@ -83,6 +83,10 @@ pub struct StableConfig {
     /// new cutoff aims for `goal * low_water`, buying headroom before the
     /// next move.
     pub low_water: f64,
+    /// Low-water mark for the drop boundary. Dropping steps changes the
+    /// very start of the history, so every drop invalidates the whole
+    /// prefix cache; a lower mark makes drops rarer and larger.
+    pub drop_low_water: f64,
 }
 
 impl Default for StableConfig {
@@ -90,6 +94,7 @@ impl Default for StableConfig {
         Self {
             quantum_steps: 8,
             low_water: 0.75,
+            drop_low_water: 0.6,
         }
     }
 }
