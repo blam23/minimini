@@ -286,12 +286,15 @@ fn config_from_toml() {
 fn stages_never_grow_items() {
     // Small, identical, ref-heavy outputs: a stub would be larger than the
     // original, so no stage may report negative savings.
-    let small = "see src/a/b.rs:1 src/c/d.rs:2 src/e/f.rs:3 lib/g.rs:4 E0308 TS2322 and src/h/i.rs:5";
+    let small =
+        "see src/a/b.rs:1 src/c/d.rs:2 src/e/f.rs:3 lib/g.rs:4 E0308 TS2322 and src/h/i.rs:5";
     let mut msgs = vec![serde_json::json!({"role": "user", "content": "task"})];
     for i in 0..40 {
         msgs.push(serde_json::json!({"role": "assistant", "content": null,
             "tool_calls": [{"id": format!("c{i}"), "type": "function", "function": {"name": "bash", "arguments": format!("{{\"command\":\"echo {i}\"}}")}}]}));
-        msgs.push(serde_json::json!({"role": "tool", "tool_call_id": format!("c{i}"), "content": small}));
+        msgs.push(
+            serde_json::json!({"role": "tool", "tool_call_id": format!("c{i}"), "content": small}),
+        );
     }
     let input = Value::Array(msgs).to_string();
     for mode in [Mode::Budget, Mode::Stable] {
@@ -306,21 +309,37 @@ fn stages_never_grow_items() {
 /// `edit` needs exact text, and a masked read made real edits fail.
 #[test]
 fn latest_read_of_working_file_is_kept() {
-    let body = |tag: &str| (0..120).map(|i| format!("const {tag}_{i} = {i}; // line of the file\n")).collect::<String>();
+    let body = |tag: &str| {
+        (0..120)
+            .map(|i| format!("const {tag}_{i} = {i}; // line of the file\n"))
+            .collect::<String>()
+    };
     let call = |id: &str, name: &str, args: serde_json::Value| {
         serde_json::json!({"role": "assistant", "content": null,
             "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": args.to_string()}}]})
     };
     let result = |id: &str, text: String| serde_json::json!({"role": "tool", "tool_call_id": id, "content": text});
     let mut msgs = vec![serde_json::json!({"role": "user", "content": "fix the parser"})];
-    msgs.push(call("r1", "read", serde_json::json!({"path": "src/parser/lexer.js"})));
+    msgs.push(call(
+        "r1",
+        "read",
+        serde_json::json!({"path": "src/parser/lexer.js"}),
+    ));
     msgs.push(result("r1", body("old")));
-    msgs.push(call("r2", "read", serde_json::json!({"path": "src/parser/lexer.js"})));
+    msgs.push(call(
+        "r2",
+        "read",
+        serde_json::json!({"path": "src/parser/lexer.js"}),
+    ));
     msgs.push(result("r2", body("cur")));
     // Lots of unrelated, noisy work afterwards.
     for i in 0..60 {
         let id = format!("b{i}");
-        msgs.push(call(&id, "bash", serde_json::json!({"command": format!("curl -s https://example.com/{i}")})));
+        msgs.push(call(
+            &id,
+            "bash",
+            serde_json::json!({"command": format!("curl -s https://example.com/{i}")}),
+        ));
         msgs.push(result(&id, format!("{}\n", "<div>noise</div>".repeat(150))));
     }
     let input = Value::Array(msgs).to_string();
@@ -330,15 +349,26 @@ fn latest_read_of_working_file_is_kept() {
         let out = messages(&out);
         // None = the whole step was dropped (allowed for old content).
         let content = |id: &str| {
-            out.iter().find(|m| m["tool_call_id"] == id).map(|m| m["content"].as_str().unwrap().to_string())
+            out.iter()
+                .find(|m| m["tool_call_id"] == id)
+                .map(|m| m["content"].as_str().unwrap().to_string())
         };
         let cur = content("r2").expect("latest read must not be dropped");
-        assert!(cur.starts_with("const cur_0"), "{mode:?}: latest read was masked");
+        assert!(
+            cur.starts_with("const cur_0"),
+            "{mode:?}: latest read was masked"
+        );
         if let Some(old) = content("r1") {
-            assert!(old.starts_with("[minimini:") && old.contains("re-read the file before editing it"), "{mode:?}: {old}");
+            assert!(
+                old.starts_with("[minimini:") && old.contains("re-read the file before editing it"),
+                "{mode:?}: {old}"
+            );
         }
         if let Some(b0) = content("b0") {
-            assert!(b0.starts_with("[minimini:"), "{mode:?}: old noise should be masked");
+            assert!(
+                b0.starts_with("[minimini:"),
+                "{mode:?}: old noise should be masked"
+            );
         }
     }
 }

@@ -41,6 +41,15 @@ def mms(x0: float, baseline: float, r: float, h: float, stroke: float, gap: floa
     return "\n    ".join(parts), x - gap * SCALES[-1]
 
 
+def shadow(dy: float, blur: float, opacity: float) -> str:
+    """Soft drop shadow under each "m"."""
+    return (
+        f'<filter id="s" x="-20%" y="-20%" width="140%" height="150%">'
+        f'<feDropShadow dx="0" dy="{dy}" stdDeviation="{blur}" flood-color="#000" flood-opacity="{opacity}"/>'
+        f"</filter>"
+    )
+
+
 def gradient(x1: float, x2: float) -> str:
     return (
         f'<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="{x1}" y1="0" x2="{x2}" y2="0">'
@@ -58,9 +67,9 @@ def icon(size: int = 512) -> str:
     row, _ = mms(x0, baseline, r, h, stroke, gap)
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" width="{size}" height="{size}">
   <title>minimini</title>
-  <defs>{gradient(x0, x0 + width)}</defs>
+  <defs>{gradient(x0, x0 + width)}{shadow(10, 9, 0.55)}</defs>
   <rect width="{size}" height="{size}" rx="{size * 0.22:.0f}" fill="{INK}"/>
-  <g fill="none" stroke="url(#g)" stroke-linecap="round" stroke-linejoin="round">
+  <g fill="none" stroke="url(#g)" stroke-linecap="round" stroke-linejoin="round" filter="url(#s)">
     {row}
   </g>
 </svg>
@@ -78,8 +87,8 @@ def wordmark(dark: bool) -> str:
     tx = right + 56
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {hgt}" width="{w}" height="{hgt}">
   <title>minimini</title>
-  <defs>{gradient(40, right)}</defs>
-  <g fill="none" stroke="url(#g)" stroke-linecap="round" stroke-linejoin="round">
+  <defs>{gradient(40, right)}{shadow(6, 6, 0.5 if dark else 0.22)}</defs>
+  <g fill="none" stroke="url(#g)" stroke-linecap="round" stroke-linejoin="round" filter="url(#s)">
     {row}
   </g>
   <text x="{tx:.0f}" y="{hgt / 2 + 18:.0f}" fill="{text}" font-family="Inter, 'Segoe UI', system-ui, sans-serif"
@@ -91,7 +100,7 @@ def wordmark(dark: bool) -> str:
 
 
 if __name__ == "__main__":
-    (OUT / "logo.svg").write_text(icon(), encoding="utf-8")
-    (OUT / "wordmark-light.svg").write_text(wordmark(dark=False), encoding="utf-8")
-    (OUT / "wordmark-dark.svg").write_text(wordmark(dark=True), encoding="utf-8")
+    (OUT / "logo.svg").write_text(icon(), encoding="utf-8", newline='\n')
+    (OUT / "wordmark-light.svg").write_text(wordmark(dark=False), encoding="utf-8", newline='\n')
+    (OUT / "wordmark-dark.svg").write_text(wordmark(dark=True), encoding="utf-8", newline='\n')
     print("wrote", ", ".join(p.name for p in sorted(OUT.glob("*.svg"))))

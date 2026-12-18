@@ -150,7 +150,9 @@ impl<'c, 'a> Ctx<'c, 'a> {
     /// Whether this tool result came from a file-reading tool.
     pub fn is_read(&self, item: usize) -> bool {
         let it = &self.conv.items[item];
-        it.tool_name.as_deref().is_some_and(|n| self.tools.read.iter().any(|r| r == n))
+        it.tool_name
+            .as_deref()
+            .is_some_and(|n| self.tools.read.iter().any(|r| r == n))
     }
 
     /// File path argument of the tool call behind a result, if any.
@@ -158,7 +160,10 @@ impl<'c, 'a> Ctx<'c, 'a> {
         let call = self.conv.items[item].call_item? as usize;
         let args: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(&self.conv.items[call].orig).ok()?;
-        self.tools.path_keys.iter().find_map(|k| args.get(k)?.as_str().map(str::to_owned))
+        self.tools
+            .path_keys
+            .iter()
+            .find_map(|k| args.get(k)?.as_str().map(str::to_owned))
     }
 
     /// Latest read result of each of the `k` most recently touched files,
@@ -172,12 +177,16 @@ impl<'c, 'a> Ctx<'c, 'a> {
         let mut touched: Vec<String> = Vec::new();
         let mut latest_read: Vec<(String, usize)> = Vec::new();
         for i in self.results_in(0..self.horizon).into_iter().rev() {
-            let Some(name) = self.conv.items[i].tool_name.as_deref() else { continue };
+            let Some(name) = self.conv.items[i].tool_name.as_deref() else {
+                continue;
+            };
             let read = tools.read.iter().any(|r| r == name);
             if !read && !tools.write.iter().any(|w| w == name) {
                 continue;
             }
-            let Some(path) = self.result_path(i) else { continue };
+            let Some(path) = self.result_path(i) else {
+                continue;
+            };
             if !touched.contains(&path) {
                 touched.push(path.clone());
             }

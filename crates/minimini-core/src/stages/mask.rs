@@ -37,7 +37,10 @@ impl Stage for Mask {
             let it = &cx.conv.items[i];
             match it.kind {
                 Kind::ToolResult => {
-                    if it.pinned || it.tokens < self.0.min_tokens || it.text().starts_with("[minimini:") {
+                    if it.pinned
+                        || it.tokens < self.0.min_tokens
+                        || it.text().starts_with("[minimini:")
+                    {
                         continue;
                     }
                     let reason = if cx.is_read(i) {

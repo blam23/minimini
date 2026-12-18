@@ -8,8 +8,19 @@
 # minimini
 
 Fast, LLM-free compaction of agent conversation histories, aimed at local
-LLMs. Input is an OpenAI-compatible message list (or Pi `AgentMessage[]`);
-output is the same format, shrunk to a token target.
+LLMs. It is meant to be called by agent harnesses: give it a message list
+and a token target, and it returns the same format, shrunk to fit.
+
+- **No model calls.** Deterministic rules run in milliseconds, so the GPU
+  stays with your local model.
+- **Formats:** OpenAI-compatible chat (llama.cpp, Ollama, LM Studio, vLLM)
+  and [Pi](https://pi.dev) `AgentMessage[]`. Unedited messages are copied
+  byte-for-byte.
+- **Cache-aware:** the default mode keeps the compacted prefix identical
+  between calls, so llama.cpp prefix caches stay warm.
+
+> Status: early. Tested on synthetic sessions and a handful of real Pi
+> sessions with a local Qwen model. Expect rough edges.
 
 ## Usage
 
@@ -22,15 +33,33 @@ minimini default-config > my.toml       # every knob, with defaults
 minimini synth --steps 500 > s.json     # synthetic session for testing
 ```
 
-Input shapes: a JSON array of messages, a request object with `messages`
-(other fields pass through untouched), or JSONL. Unedited messages are
-copied byte-for-byte.
+Input can be a JSON array of messages, a request object with `messages`
+(other fields pass through untouched), or JSONL. `--report -` prints a JSON
+report to stderr: tokens before and after, the boundaries chosen, per-stage
+savings and timing.
 
-Pi: see [`integrations/pi/minimini.ts`](integrations/pi/minimini.ts).
+### With Pi
+
+[`integrations/pi/minimini.ts`](integrations/pi/minimini.ts) hooks Pi's
+per-request `context` event. Pi's saved session is never changed, only what
+is sent to the model.
+
+1. `cargo build --release`
+2. Put a one-line shim in `~/.pi/agent/extensions/minimini.ts`:
+   ```ts
+   export { default } from "/path/to/minimini/integrations/pi/minimini.ts";
+   ```
+3. Optionally copy
+   [`minimini.local.example.json`](integrations/pi/minimini.local.example.json)
+   to `minimini.local.json` next to the extension (gitignored) to choose a
+   profile and thresholds. `MINIMINI_*` environment variables override it.
+
+This also works with `unsloth start pi`, which links `~/.pi/agent/extensions`
+into its own agent directory.
 
 ## How it works
 
-A ladder of reductions, least lossy first. Each step works oldest-first and
+A ladder of reductions, least lossy first. Each stage works oldest-first and
 stops as soon as the goal is met:
 
 | Stage | What | Evidence |
@@ -38,48 +67,81 @@ stops as soon as the goal is met:
 | `normalize` | strip ANSI, resolve `\r` progress bars, collapse repeated lines | lossless |
 | `dedup` | stub results superseded by an identical later call, or identical repeats | TraceLite (41.75% of observations overlap), AgentDiet |
 | `thinking` | drop old reasoning blocks | Anthropic `clear_thinking` keeps 1 |
-| `mask` | old tool results → stub with size, first error, paths/codes | JetBrains "Complexity Trap" (≈-50% cost, same solve rate), SWE-agent |
-| `truncate` | huge results → head + tail + error lines | Codex CLI head/tail split |
+| `mask` | old tool results become stubs with size, first error, paths and codes | "The Complexity Trap" (≈50% cheaper, same solve rate), SWE-agent |
+| `truncate` | huge results become head + tail + error lines | Codex CLI head/tail split |
 | `drop_oldest` | remove whole old steps | OpenHands amortized forgetting |
 
-User and system messages are never edited. A tool call never loses its
-result. A deterministic note (files read/modified, commands run, error
-count) is attached at the compaction boundary. Artifact tracking is what LLM
-summaries lose most often (Factory.ai evaluation).
+Things that are never lost:
+
+- User and system messages are never edited.
+- A tool call never loses its result.
+- The latest read of the files being worked on (the 3 most recently
+  touched) stays verbatim. Edit tools need exact text, and masking that read
+  made real edits fail. Older read stubs tell the model to re-read first.
+- A deterministic note lists files read and modified, commands run, and how
+  many shortened outputs had errors. Artifact tracking is what LLM summaries
+  lose most often (Factory.ai's evaluation).
 
 ### Modes
 
 - `budget`: minimal edits, oldest first.
-- `stable` (default): the compacted prefix is byte-identical across calls,
-  so llama.cpp/LM Studio prefix caches stay warm.
+- `stable` (default): the compacted prefix is byte-identical between calls.
   - Two boundaries are used: a cutoff (mask before it) and a drop step
     (remove whole steps before it).
   - Each call reports both. Pass them back with `--prev-cutoff` /
     `--prev-drop`; they are reused while they fit.
-  - When they must move, they move to a low-water mark so they hold for a
+  - When they must move, they jump to a low-water mark so they hold for a
     while.
+
+**Hybrid and recurrent models** (Qwen3-Next/Qwen4-style, Mamba hybrids):
+llama.cpp can only resume these from context checkpoints. Any change to
+earlier history then recomputes almost the whole prompt, wherever the change
+is. Compact rarely and deeply: use low `low_water` values, as in
+[`profiles/qwen4-unsloth.toml`](profiles/qwen4-unsloth.toml).
 
 ### Tokens
 
-The default counter is a single-pass heuristic. On synthetic sessions it
-lands within 0.3% of the Qwen2.5 tokenizer in aggregate (±20% per prose
-message) and runs about 50× faster than exact tokenization.
+The default counter is a single-pass heuristic, calibrated with a scale and
+a per-message overhead in the profile. Against real server counts from a Qwen
+session, the calibrated estimate had a median per-request error of 1.9%. It
+runs about 50× faster than exact tokenization.
 
 For exact counts or calibration, build with `--features hf`, then use
 `--tokenizer tokenizer.json` or `minimini calibrate`.
+
+### Performance
+
+Measured on synthetic sessions:
+
+- **Throughput:** about 100–200 MB/s single-threaded.
+- **In Pi:** a typical session takes about 5–15 ms per call, plus process
+  start-up (about 7 ms on Windows).
+- **Memory:** peak is about 3× the input size.
 
 ## Layout
 
 - `crates/minimini-core`: IR, formats, stages, engine. No I/O.
 - `crates/minimini-cli`: the `minimini` binary.
-- `integrations/pi`: the Pi extension and a mock-Pi test harness.
+- `integrations/pi`: the Pi extension and a mock-Pi test harness (Node 22.6+).
 - `profiles/`: TOML presets.
+- `assets/`: logo; regenerate with `python assets/make_logo.py`.
 
 To add a stage, implement `stages::Stage` and register it in
 `stages::build` and `config::StageConfig`.
 
 On Windows, build from PowerShell or cmd. Git Bash's `link.exe` shadows the
 MSVC linker.
+
+## References
+
+- Lindenbauer et al., [The Complexity Trap: Simple Observation Masking Is as Efficient as LLM Summarization for Agent Context Management](https://arxiv.org/abs/2508.21433) (2025)
+- Yang et al., [SWE-agent: Agent-Computer Interfaces Enable Automated Software Engineering](https://arxiv.org/abs/2405.15793) (2024)
+- [AgentDiet: trajectory reduction for coding agents](https://arxiv.org/abs/2509.23586) (2025)
+- [TraceLite](https://arxiv.org/abs/2610.28612) and [Evaluating Context Compaction on the Questions That Come Later](https://arxiv.org/abs/2610.27301) (2026 preprints)
+- Liu et al., [Lost in the Middle](https://arxiv.org/abs/2307.03172) (2023)
+- Factory.ai, [Evaluating context compression](https://factory.com/news/evaluating-compression)
+- Anthropic, [context editing](https://platform.claude.com/docs/en/build-with-claude/context-editing) and [effective context engineering for AI agents](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)
+- OpenHands, [context condensation](https://openhands.dev/blog/openhands-context-condensensation-for-more-efficient-ai-agents)
 
 ## License
 

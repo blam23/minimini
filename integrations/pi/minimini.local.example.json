@@ -1,0 +1,6 @@
+{
+  "config": "/path/to/minimini/profiles/default.toml",
+  "trigger": 0.7,
+  "target": 0.72,
+  "debug": false
+}
