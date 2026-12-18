@@ -27,5 +27,3 @@ Thumbs.db
 # Local Pi extension settings
 /integrations/pi/minimini.local.json
 
-# Dev tooling (Firefox debugging scratch)
-/tools/
