@@ -1,16 +1,19 @@
 // Drives integrations/pi/minimini.ts with a mock Pi ExtensionAPI, replaying a
 // synthetic Pi session as it grows one step at a time.
 //
-//   MINIMINI_BIN=target/release/minimini node integrations/pi/test-harness.mjs [steps]
+//   node integrations/pi/test-harness.mjs [steps]   (uses target/release/minimini if built)
 //
 // Checks: every call returns a valid message list, tool calls stay paired,
 // and the compacted prefix is byte-stable between calls that keep the same
 // cutoff.
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import ext from "./minimini.ts";
 
-const BIN = process.env.MINIMINI_BIN || "minimini";
+const built = fileURLToPath(new URL(`../../target/release/minimini${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
+const BIN = process.env.MINIMINI_BIN || (existsSync(built) ? built : "minimini");
 const steps = Number(process.argv[2] ?? 300);
 const WINDOW = 32768;
 

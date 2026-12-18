@@ -12,30 +12,73 @@
  * caches stay warm. The cutoff from each call is fed back via
  * `--prev-cutoff`.
  *
- * Install: copy to ~/.pi/agent/extensions/minimini.ts (or run
- * `pi -e path/to/minimini.ts`) and put the `minimini` binary on PATH or set
- * MINIMINI_BIN.
+ * Install (works for plain `pi` and `unsloth start pi`, which links
+ * ~/.pi/agent/extensions into its own agent dir): put a one-line shim in
+ * ~/.pi/agent/extensions/minimini.ts:
  *
- * Environment:
- *   MINIMINI_BIN       path to the binary (default: "minimini")
- *   MINIMINI_CONFIG    path to a TOML profile (optional)
- *   MINIMINI_TRIGGER   start compacting above this fraction of the context
- *                      window (default 0.6)
- *   MINIMINI_TARGET    compact message history to this fraction of the
- *                      window (default 0.45); system prompt is subtracted
- *   MINIMINI_TIMEOUT   ms before giving up and sending the original (default 5000)
- *   MINIMINI_DEBUG     set to 1 to show a notification per compaction
+ *   export { default } from "/path/to/minimini/integrations/pi/minimini.ts";
+ *
+ * Settings come from, in order: MINIMINI_* environment variables, then
+ * `minimini.local.json` next to this file (gitignored), then defaults.
+ *
+ *   bin / MINIMINI_BIN         binary (default: ../../target/release/minimini
+ *                              next to this file if built, else "minimini")
+ *   config / MINIMINI_CONFIG   TOML profile (optional)
+ *   trigger / MINIMINI_TRIGGER start compacting above this fraction of the
+ *                              context window (default 0.6)
+ *   target / MINIMINI_TARGET   compact the message history to this fraction
+ *                              of the window (default 0.45); the system
+ *                              prompt is subtracted
+ *   timeout / MINIMINI_TIMEOUT ms before giving up and sending the original
+ *                              (default 5000)
+ *   debug / MINIMINI_DEBUG     notify after each compaction
  */
 
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const BIN = process.env.MINIMINI_BIN || "minimini";
-const CONFIG = process.env.MINIMINI_CONFIG;
-const TRIGGER = Number(process.env.MINIMINI_TRIGGER ?? 0.6);
-const TARGET = Number(process.env.MINIMINI_TARGET ?? 0.45);
-const TIMEOUT_MS = Number(process.env.MINIMINI_TIMEOUT ?? 5000);
-const DEBUG = process.env.MINIMINI_DEBUG === "1";
+function hereDir(): string {
+	try {
+		return dirname(fileURLToPath(import.meta.url));
+	} catch {
+		// CommonJS-style loaders
+		return typeof __dirname === "string" ? __dirname : process.cwd();
+	}
+}
+
+const HERE = hereDir();
+
+function localSettings(): Record<string, unknown> {
+	const p = join(HERE, "minimini.local.json");
+	try {
+		return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {};
+	} catch {
+		return {};
+	}
+}
+
+const LOCAL = localSettings();
+const env = process.env;
+const pick = (envName: string, key: string): string | undefined => {
+	const v = env[envName] ?? LOCAL[key];
+	return v === undefined || v === null || v === "" ? undefined : String(v);
+};
+
+function defaultBin(): string {
+	const exe = process.platform === "win32" ? "minimini.exe" : "minimini";
+	const built = join(HERE, "..", "..", "target", "release", exe);
+	return existsSync(built) ? built : "minimini";
+}
+
+const BIN = pick("MINIMINI_BIN", "bin") ?? defaultBin();
+const CONFIG = pick("MINIMINI_CONFIG", "config");
+const TRIGGER = Number(pick("MINIMINI_TRIGGER", "trigger") ?? 0.6);
+const TARGET = Number(pick("MINIMINI_TARGET", "target") ?? 0.45);
+const TIMEOUT_MS = Number(pick("MINIMINI_TIMEOUT", "timeout") ?? 5000);
+const DEBUG = ["1", "true"].includes(String(pick("MINIMINI_DEBUG", "debug") ?? "").toLowerCase());
 /** Rough allowance for tool schemas, which are not part of the message list. */
 const TOOLS_ALLOWANCE = 2000;
 

@@ -23,3 +23,6 @@ Thumbs.db
 
 # Raw conversation samples (local only)
 /raw_context_samples/
+
+# Local Pi extension settings
+/integrations/pi/minimini.local.json
