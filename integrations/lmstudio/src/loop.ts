@@ -133,10 +133,21 @@ export async function predictionLoop(ctl: PredictionLoopHandlerController): Prom
 			}
 		}
 
-		let answer: ReturnType<typeof ctl.createContentBlock> | null = null;
-		let thinking: ReturnType<typeof ctl.createContentBlock> | null = null;
-		const callIds = new Map<string, number>();
+		type Block = ReturnType<typeof ctl.createContentBlock>;
+		let answer: Block | null = null;
+		let thinking: Block | null = null;
 		const block = () => (answer ??= ctl.createContentBlock());
+		// Per tool call: what the UI needs to show it. LM Studio attaches the
+		// confirmation controls (or auto-allows, in "allow all" mode) to the tool
+		// *request* block with the same callId, so that block has to exist before
+		// confirmation is asked. act() calls: onToolCallRequestEnd (parsed) ->
+		// guardToolCall (confirm) -> onToolCallRequestFinalized (params settled).
+		const callIds = new Map<string, number>();
+		const toolBlock = new Map<number, Block>();
+		const toolStatus = new Map<number, ReturnType<typeof ctl.createToolStatus>>();
+		const callingSince = new Map<number, number>();
+		const denied = new Set<number>();
+		const pluginOf = (name: string) => (tools.find((t) => t.name === name) as { pluginIdentifier?: string } | undefined)?.pluginIdentifier;
 
 		await model.act(chat, tools, {
 			onRoundStart: () => {
@@ -155,20 +166,40 @@ export async function predictionLoop(ctl: PredictionLoopHandlerController): Prom
 				}
 				block().appendText(f.content, { tokensCount: f.tokensCount });
 			},
-			onToolCallRequestFinalized: (_round, callId, info) => {
+			onToolCallRequestStart: (_round, callId) => {
+				toolStatus.set(callId, ctl.createToolStatus(callId, { type: "generatingToolCall" }));
+			},
+			onToolCallRequestNameReceived: (_round, callId, name) => {
+				toolStatus.get(callId)?.setStatus({ type: "generatingToolCall", name, pluginIdentifier: pluginOf(name) });
+			},
+			onToolCallRequestArgumentFragmentGenerated: (_round, callId, content) => {
+				toolStatus.get(callId)?.appendArgumentFragment(content);
+			},
+			onToolCallRequestEnd: (_round, callId, info) => {
 				const req = info.toolCallRequest;
 				if (req.id) callIds.set(req.id, callId);
-				const tool = tools.find((t) => t.name === req.name);
-				block().appendToolRequest({
+				const b = block();
+				toolBlock.set(callId, b);
+				b.appendToolRequest({
 					callId,
 					toolCallRequestId: req.id,
 					name: req.name,
 					parameters: req.arguments ?? {},
-					pluginIdentifier: (tool as { pluginIdentifier?: string } | undefined)?.pluginIdentifier,
+					pluginIdentifier: pluginOf(req.name),
+				});
+				if (info.isQueued) toolStatus.get(callId)?.setStatus({ type: "toolCallQueued" });
+			},
+			onToolCallRequestFailure: (_round, callId, error) => {
+				toolStatus.get(callId)?.setStatus({
+					type: "toolCallGenerationFailed",
+					error: error.message,
+					rawContent: (error as { rawContent?: string }).rawContent,
 				});
 			},
 			guardToolCall: async (_round, callId, c) => {
 				// The loop owns tool execution, so it also owns asking the user.
+				const status = toolStatus.get(callId);
+				status?.setStatus({ type: "confirmingToolCall" });
 				const tool = c.tool as { pluginIdentifier?: string };
 				const verdict = await ctl.requestConfirmToolCall({
 					callId,
@@ -177,16 +208,38 @@ export async function predictionLoop(ctl: PredictionLoopHandlerController): Prom
 					parameters: c.toolCallRequest.arguments ?? {},
 				});
 				if (verdict.type === "allow") {
+					status?.setStatus({ type: "callingTool" });
+					callingSince.set(callId, Date.now());
 					if (verdict.toolArgsOverride) c.allowAndOverrideParameters(verdict.toolArgsOverride);
 					else c.allow();
-				} else c.deny(verdict.denyReason);
+				} else {
+					denied.add(callId);
+					status?.setStatus({ type: "toolCallDenied", denyReason: verdict.denyReason });
+					c.deny(verdict.denyReason);
+				}
+			},
+			onToolCallRequestFinalized: (_round, callId, info) => {
+				// Parameters may have been edited in the confirmation dialog.
+				const req = info.toolCallRequest;
+				toolBlock.get(callId)?.replaceToolRequest({
+					callId,
+					toolCallRequestId: req.id,
+					name: req.name,
+					parameters: req.arguments ?? {},
+					pluginIdentifier: pluginOf(req.name),
+				});
 			},
 			onMessage: (m) => {
 				if (m.getRole() !== "tool") return;
+				// Results live in a block with the tool role, not in the assistant's block.
+				const results = ctl.createContentBlock({ roleOverride: "tool" });
 				for (const r of m.getToolCallResults()) {
 					const callId = r.toolCallId ? callIds.get(r.toolCallId) : undefined;
 					if (callId === undefined) continue;
-					block().appendToolResult({ callId, toolCallRequestId: r.toolCallId, content: r.content });
+					results.appendToolResult({ callId, toolCallRequestId: r.toolCallId, content: r.content });
+					if (!denied.has(callId)) {
+						toolStatus.get(callId)?.setStatus({ type: "toolCallSucceeded", timeMs: Date.now() - (callingSince.get(callId) ?? Date.now()) });
+					}
 				}
 			},
 			signal: ctl.abortSignal,

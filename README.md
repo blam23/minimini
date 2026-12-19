@@ -78,8 +78,8 @@ into its own agent directory.
 
 [`integrations/lmstudio`](integrations/lmstudio) is a plugin that compacts a
 chat's history before each request. Experimental: checked by hand in LM Studio
-0.4.31 (it loads, can be toggled per chat, and compacted a chat), with tool
-calls and long sessions still untested. See its README.
+0.4.31 (it loads, can be toggled per chat, compacts a chat, and runs tool calls),
+with long sessions still untested. See its README.
 
 ### With llama.cpp directly
 

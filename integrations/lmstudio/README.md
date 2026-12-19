@@ -14,9 +14,12 @@ registers it, it shows up as a toggle next to Think and Vision in the chat
 input, a chat runs through it, and a compaction happened and was reported in
 the chat (`minimini: 4.8k → 2.0k tokens (cutoff 5, drop 5, …)`).
 
-**Not verified yet:** tool calls (`model.act` with tools, the confirmation
-prompts, masking real tool results), long sessions, and cache behaviour after a
-compaction.
+Tool calls also work (LM Studio's JS sandbox: request block, confirmation, run,
+result, answer), with confirmation shown in the app or auto-allowed in its
+"allow all" mode.
+
+**Not verified yet:** masking real tool results after a compaction, long
+sessions, and cache behaviour after a compaction.
 
 ## How it works
 
