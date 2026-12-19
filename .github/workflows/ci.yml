@@ -27,3 +27,12 @@ jobs:
           node-version: 24
       - name: Pi extension harness
         run: node integrations/pi/test-harness.mjs 150
+      - name: Pi extension profiles
+        run: node integrations/pi/test-profiles.mjs
+      - name: LM Studio plugin
+        working-directory: integrations/lmstudio
+        run: |
+          npm ci
+          npx tsc --noEmit -p .
+          node test/core.test.mts
+          node --import ./test/register.mjs test/loop.test.mts

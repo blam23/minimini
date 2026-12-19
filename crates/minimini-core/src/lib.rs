@@ -4,7 +4,7 @@
 //! use minimini_core::{compact_json, Compactor, Config, Request, Target};
 //! let compactor = Compactor::new(Config::default());
 //! let input = std::fs::read_to_string("request.json").unwrap();
-//! let req = Request { target: Target::Tokens(24_000), prev_cutoff: None, prev_drop: None };
+//! let req = Request { target: Target::Tokens(24_000), prev_cutoff: None, prev_drop: None, hold: None };
 //! let (output, report) = compact_json(&input, &compactor, &req).unwrap();
 //! ```
 

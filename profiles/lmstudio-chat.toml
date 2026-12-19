@@ -1,0 +1,19 @@
+# Plain chat in LM Studio (the plugin's default profile when none is set).
+#
+# A chat has little tool output to shrink: most of the context is the
+# conversation, and the cheap saving is old reasoning, which the plugin splits
+# from the answers so minimini can remove it on its own. The agent defaults
+# aim well below the goal after every move, so the boundaries hold for a long
+# time; when removing reasoning is not enough they get there by dropping whole
+# replies, losing the assistant's earlier answers even when the context was
+# already under the goal.
+#
+# Landing close to the goal drops replies only when removing reasoning really
+# is not enough. The price is that the boundaries move more often, and in a
+# chat each move re-processes a short history.
+
+mode = "stable"
+
+[stable]
+low_water = 0.9
+drop_low_water = 0.9

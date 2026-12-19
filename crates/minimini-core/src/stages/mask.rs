@@ -41,11 +41,24 @@ impl Stage for Mask {
                         continue;
                     }
                     let reason = if cx.is_read(i) {
-                        "output elided; re-read the file before editing it"
+                        if it.tokens >= text::LARGE_READ_TOKENS {
+                            format!(
+                                "output elided; re-read the file before editing it{}",
+                                text::LARGE_READ_HINT
+                            )
+                        } else {
+                            "output elided; re-read the file before editing it".to_owned()
+                        }
                     } else {
-                        "output elided"
+                        "output elided".to_owned()
                     };
-                    let s = text::stub(reason, it.text(), it.tokens, self.0.max_refs);
+                    // Never lift a "saved at" path out of file contents: a file can say anything.
+                    let saved = if cx.is_read(i) {
+                        None
+                    } else {
+                        text::saved_output_path(it.text(), &cx.tools.saved_output_markers)
+                    };
+                    let s = text::stub_with(&reason, it.text(), it.tokens, self.0.max_refs, saved);
                     if (s.len() as u64) < it.text().len() as u64 {
                         cx.set(i, s);
                         cx.conv.items[i].stubbed = true;

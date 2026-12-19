@@ -96,12 +96,25 @@ impl Stage for Dedup {
             };
             let hinted;
             let reason = if cx.is_read(i) {
-                hinted = format!("{reason}; re-read the file before editing it");
+                hinted = if it.tokens >= text::LARGE_READ_TOKENS {
+                    format!(
+                        "{reason}; re-read the file before editing it{}",
+                        text::LARGE_READ_HINT
+                    )
+                } else {
+                    format!("{reason}; re-read the file before editing it")
+                };
                 hinted.as_str()
             } else {
                 reason
             };
-            let s = text::stub(reason, it.text(), it.tokens, STUB_REFS);
+            // Never lift a "saved at" path out of file contents: a file can say anything.
+            let saved = if cx.is_read(i) {
+                None
+            } else {
+                text::saved_output_path(it.text(), &cx.tools.saved_output_markers)
+            };
+            let s = text::stub_with(reason, it.text(), it.tokens, STUB_REFS, saved);
             // A stub can outweigh a small result (it carries refs and the
             // first error); only replace when it actually saves tokens.
             if cx.counter.count(&s) < it.tokens {

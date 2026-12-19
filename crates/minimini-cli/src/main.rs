@@ -51,6 +51,12 @@ enum Cmd {
         /// Stable mode: drop step reported by the previous call.
         #[arg(long)]
         prev_drop: Option<u32>,
+        /// Stable mode: keep previous boundaries while the result fits this
+        /// many tokens (default: the target). A value above --target gives
+        /// trigger/target hysteresis: --target is where a move lands, --hold
+        /// is when it happens.
+        #[arg(long)]
+        hold: Option<u64>,
         /// Write a JSON report to this file, or `-` for stderr.
         #[arg(long)]
         report: Option<String>,
@@ -147,6 +153,7 @@ fn run(cli: Cli) -> Result<(), String> {
             mode,
             prev_cutoff,
             prev_drop,
+            hold,
             report,
             tokenizer,
         } => {
@@ -172,6 +179,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     target,
                     prev_cutoff,
                     prev_drop,
+                    hold,
                 },
             )
             .map_err(|e| e.to_string())?;

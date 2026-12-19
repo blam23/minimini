@@ -4,6 +4,7 @@
 //! To add a stage: implement [`Stage`], add a variant to
 //! [`crate::config::StageConfig`] and a line to [`build`].
 
+mod cap;
 mod dedup;
 mod drop_oldest;
 mod mask;
@@ -11,6 +12,7 @@ mod normalize;
 mod thinking;
 mod truncate;
 
+pub use cap::Cap;
 pub use dedup::Dedup;
 pub use drop_oldest::DropOldest;
 pub use mask::Mask;
@@ -41,12 +43,21 @@ pub trait Stage: Send + Sync {
         false
     }
 
+    /// Whether the stage applies even when the history is under budget and
+    /// no compaction is needed (an ingestion cap). Only meaningful together
+    /// with [`Stage::local`]: an always-on stage must not depend on other
+    /// items, or it could disturb a cached prefix.
+    fn always(&self) -> bool {
+        false
+    }
+
     fn run(&self, cx: &mut Ctx<'_, '_>);
 }
 
 pub fn build(cfg: &StageConfig) -> Box<dyn Stage> {
     match cfg {
         StageConfig::Normalize(c) => Box::new(Normalize(c.clone())),
+        StageConfig::Cap(c) => Box::new(Cap(c.clone())),
         StageConfig::Dedup(c) => Box::new(Dedup(c.clone())),
         StageConfig::Thinking(c) => Box::new(Thinking(c.clone())),
         StageConfig::Mask(c) => Box::new(Mask(c.clone())),
@@ -61,6 +72,49 @@ pub struct StageStats {
     pub edits: u32,
     pub saved: i64,
     pub micros: u64,
+}
+
+/// Steps (an assistant message plus the tool results after it) among the
+/// first `limit` messages that must not be dropped: steps holding pinned
+/// content, and the last `tools.keep_write_steps` steps that called a write
+/// tool. Indexed by message.
+pub fn protected_steps(conv: &Conversation<'_>, tools: &ToolsConfig, limit: usize) -> Vec<bool> {
+    let limit = limit.min(conv.messages.len());
+    let mut keep = vec![false; limit];
+    let mut mark = |call_msg: usize| {
+        let mut m = call_msg;
+        while m < limit && (m == call_msg || conv.messages[m].role == crate::ir::Role::Tool) {
+            keep[m] = true;
+            m += 1;
+        }
+    };
+    for it in conv.items.iter().filter(|i| i.pinned) {
+        mark(
+            it.call_item
+                .map_or(it.msg as usize, |c| conv.items[c as usize].msg as usize),
+        );
+    }
+    if tools.keep_write_steps > 0 {
+        let mut writes: Vec<usize> = Vec::new();
+        for it in &conv.items {
+            let msg = it.msg as usize;
+            if it.kind == Kind::ToolCall
+                && msg < limit
+                && it
+                    .tool_name
+                    .as_deref()
+                    .is_some_and(|n| tools.write.iter().any(|w| w == n))
+                && writes.last() != Some(&msg)
+            {
+                writes.push(msg);
+            }
+        }
+        let from = writes.len().saturating_sub(tools.keep_write_steps as usize);
+        for &msg in &writes[from..] {
+            mark(msg);
+        }
+    }
+    keep
 }
 
 /// What a stage may touch and when it should stop.

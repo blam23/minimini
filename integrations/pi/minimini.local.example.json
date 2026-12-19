@@ -1,6 +1,20 @@
 {
-  "config": "/path/to/minimini/profiles/default.toml",
-  "trigger": 0.7,
-  "target": 0.72,
-  "debug": false
+  "debug": false,
+  "trigger": 0.6,
+  "target": 0.45,
+  "profiles": [
+    {
+      "name": "gemma4",
+      "match": "gemma",
+      "config": "/path/to/minimini/profiles/gemma4-llamacpp.toml",
+      "trigger": 0.85,
+      "target": 0.4,
+      "capChars": 12000
+    },
+    {
+      "name": "qwen4",
+      "match": "qwen|unsloth",
+      "config": "/path/to/minimini/profiles/qwen4-unsloth.toml"
+    }
+  ]
 }
