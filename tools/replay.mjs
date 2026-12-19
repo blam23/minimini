@@ -28,7 +28,7 @@
  *              re-read, which is how read loops start
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,7 @@ if (opt.hold !== undefined) local.hold = opt.hold === "1" || opt.hold === "true"
 const dir = mkdtempSync(join(tmpdir(), "minimini-replay-"));
 writeFileSync(join(dir, "local.json"), JSON.stringify(local));
 process.env.MINIMINI_LOCAL = join(dir, "local.json");
+process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 process.env.MINIMINI_BIN = BIN;
 for (const k of ["MINIMINI_CONFIG", "MINIMINI_TRIGGER", "MINIMINI_TARGET", "MINIMINI_CAP_CHARS", "MINIMINI_DEBUG", "MINIMINI_HOLD"]) delete process.env[k];
 const { default: ext } = await import(new URL(`file:///${join(ROOT, "integrations", "pi", "minimini.ts").replace(/\\/g, "/")}`).href);

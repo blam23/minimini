@@ -19,8 +19,9 @@ and a token target, and it returns the same format, shrunk to fit.
 - **Cache-aware:** the default mode keeps the compacted prefix identical
   between calls, so llama.cpp prefix caches stay warm.
 
-> Status: early. Tested on synthetic sessions and a handful of real Pi
-> sessions with a local Qwen model. Expect rough edges.
+> Status: early. Tested on synthetic sessions and real Pi sessions with local
+> Qwen4 and Gemma 4 models. The LM Studio plugin is experimental. Expect
+> rough edges.
 
 ## Usage
 
@@ -179,6 +180,9 @@ Things that are never lost:
 - The latest read of the files being worked on (the 3 most recently
   touched) stays verbatim. Edit tools need exact text, and masking that read
   made real edits fail. Older read stubs tell the model to re-read first.
+- The last 6 steps that wrote or edited a file keep their tool call and
+  result (`tools.keep_write_steps`). Once an edit is dropped, the model sees
+  the user's request and no sign it was done, and does the work again.
 - A deterministic note lists files read and modified, commands run, and how
   many shortened outputs had errors. Artifact tracking is what LLM summaries
   lose most often (Factory.ai's evaluation).

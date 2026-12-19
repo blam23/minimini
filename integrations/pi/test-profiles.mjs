@@ -7,7 +7,7 @@
 // 2. The extension with a mock Pi: the profile follows the model, and switching
 //    models forgets the previous model's compaction boundaries.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,7 @@ const local = {
 
 // Settings file for the extension (env beats nothing here: pinned below).
 const dir = mkdtempSync(join(tmpdir(), "minimini-profiles-"));
+process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const localPath = join(dir, "minimini.local.json");
 writeFileSync(localPath, JSON.stringify(local));
 Object.assign(process.env, { MINIMINI_LOCAL: localPath, MINIMINI_BIN: BIN });
