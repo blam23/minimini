@@ -6,16 +6,26 @@ model (and its tools) as usual. The saved conversation is never changed,
 only what the model sees.
 
 **Status: experimental.** The history conversion is tested offline against
-the real `minimini` binary, the plugin typechecks against `@lmstudio/sdk`
-1.4.0, and `lms dev` builds it and registers the prediction-loop handler. It
-has **not been run in a real chat** yet, so treat everything below the
-conversion layer (streaming, tool confirmation, how the plugin is enabled in
-the app) as unverified.
+the real `minimini` binary, and the plugin typechecks against
+`@lmstudio/sdk` 1.4.0.
+
+Verified by hand in LM Studio 0.4.31 with Gemma 4: `lms dev` builds and
+registers it, it shows up as a toggle next to Think and Vision in the chat
+input, a chat runs through it, and a compaction happened and was reported in
+the chat (`minimini: 4.8k → 2.0k tokens (cutoff 5, drop 5, …)`).
+
+**Not verified yet:** tool calls (`model.act` with tools, the confirmation
+prompts, masking real tool results), long sessions, and cache behaviour after a
+compaction.
 
 ## How it works
 
 1. `ctl.pullHistory()` gives the whole chat. Each message is converted to an
    OpenAI-style message tagged with `_mm` (its index).
+   LM Studio hands an assistant message over as one text (the reasoning, a
+   synthetic `__LM_STUDIO_INTERNAL_LSEP_SYNTHETIC_REASONING_END_…__` separator,
+   then the answer), so the plugin splits it: minimini can then remove old
+   reasoning on its own and keep the replies.
 2. `minimini compact --mode stable` runs with the previous cutoff/drop
    boundaries for that conversation, so the compacted prefix stays
    byte-identical between turns and llama.cpp's prefix cache stays warm.
@@ -43,7 +53,10 @@ lms dev                            # keep running; or `lms dev --install`
 ```
 
 Then enable **minimini-compaction** for a chat and set **Profile (TOML)** in
-the plugin settings, for example `profiles/gemma4-lmstudio.toml`. Settings:
+the plugin settings, for example `profiles/gemma4-lmstudio.toml`. Left empty,
+the plugin uses `profiles/lmstudio-chat.toml` from the repo (found like the
+binary), which lands close to the goal so whole replies are dropped only when
+removing old reasoning is not enough. Settings:
 enable switch, profile, binary path, trigger and target percent of the
 context window, a fallback window size, and a status line toggle.
 

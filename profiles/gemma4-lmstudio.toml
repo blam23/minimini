@@ -13,5 +13,7 @@ scale = 1.09
 
 [stable]
 quantum_steps = 8
-low_water = 0.75
-drop_low_water = 0.6
+# Chat, not an agent: land near the goal so whole replies are dropped only when
+# removing reasoning is not enough (see profiles/lmstudio-chat.toml).
+low_water = 0.9
+drop_low_water = 0.9

@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type MsgLike, type OaMessage, MappingError, conversationKey, planRebuild, toOpenAI, visibleChars } from "../src/core.ts";
+import { type MsgLike, type OaMessage, MappingError, conversationKey, planRebuild, splitReasoning, toOpenAI, visibleChars } from "../src/core.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const BIN = join(ROOT, "target", "release", process.platform === "win32" ? "minimini.exe" : "minimini");
@@ -49,9 +49,9 @@ function lmstudioSession(steps: number): FakeMsg[] {
 	});
 }
 
-function compactViaBinary(msgs: FakeMsg[], target: number) {
+function compactViaBinary(msgs: FakeMsg[], target: number, config?: string) {
 	const oa = toOpenAI(msgs);
-	const r = mm(["compact", "--mode", "stable", "--target", String(target), "--report", "-"], JSON.stringify({ messages: oa }));
+	const r = mm(["compact", "--mode", "stable", "--target", String(target), "--report", "-", ...(config ? ["--config", config] : [])], JSON.stringify({ messages: oa }));
 	const report = JSON.parse(r.stderr.trim().split("\n").pop()!);
 	const compacted = (JSON.parse(r.stdout) as { messages: OaMessage[] }).messages;
 	return { oa, compacted, report };
@@ -140,4 +140,77 @@ function compactViaBinary(msgs: FakeMsg[], target: number) {
 	assert.throws(() => planRebuild(msgs, oa, [{ role: "user", content: "x" } as OaMessage]), MappingError);
 	assert.equal(conversationKey(msgs), conversationKey([...msgs, new FakeMsg("user", "later")]), "key is stable as the chat grows");
 	console.log("ok  rejects unmappable output; conversation key is stable");
+}
+
+// --- 5. LM Studio's "reasoning, separator, answer" assistant text -------------
+{
+	const SEP = "__LM_STUDIO_INTERNAL_LSEP_SYNTHETIC_REASONING_END_f4e9a8d2c6b14d0c9e5f3a7b8c1d2e6a__\n";
+	const asst = (reasoning: string, answer: string) => new FakeMsg("assistant", reasoning + SEP + answer);
+	const think = (n: number) => `step ${n}: ` + "weighing the options carefully and listing alternatives. ".repeat(40);
+
+	// splitting
+	const one = toOpenAI([new FakeMsg("user", "hi"), asst("thinking...", "Hello!")]);
+	assert.equal(one[1].content, "Hello!");
+	assert.equal(one[1].reasoning_content, "thinking...");
+	assert.equal(one[1]._sep, SEP);
+	assert.equal(toOpenAI([asst("", "only an answer")])[0].reasoning_content, undefined, "empty reasoning is not sent");
+	assert.equal(toOpenAI([new FakeMsg("assistant", "no separator here")])[0]._sep, undefined);
+	const two = splitReasoning("a" + SEP + "b" + SEP + "c");
+	assert.deepEqual([two?.reasoning, two?.answer], ["a" + SEP + "b", "c"], "the last separator wins");
+
+	// Round trip with the real binary: removing old reasoning is enough here, so no reply is dropped.
+	const msgs: FakeMsg[] = [new FakeMsg("system", "be helpful")];
+	for (let i = 0; i < 6; i++) {
+		msgs.push(new FakeMsg("user", `question ${i}`));
+		msgs.push(asst(think(i), `answer ${i}`));
+	}
+	msgs.push(new FakeMsg("user", "one more"));
+	const { oa, compacted, report } = compactViaBinary(msgs, 2200);
+	assert.ok(report.tokens_after < report.tokens_before, "should have compacted");
+	const plans = planRebuild(msgs, oa, compacted);
+	assert.equal(plans.length, msgs.length, "no message is dropped when removing old reasoning is enough");
+	const assistants = msgs.map((m, i) => ({ m, i })).filter((x) => x.m.getRole() === "assistant");
+	assistants.slice(0, -2).forEach(({ i }, n) => {
+		const p = plans[i];
+		assert.ok("replace" in p && p.replace.role === "assistant", `old reply ${n} is rebuilt`);
+		const parts = (p as any).replace.content;
+		assert.deepEqual(parts, [{ type: "text", text: `answer ${n}` }], "answer kept, old reasoning and separator gone");
+	});
+	// The two latest replies are inside minimini's protected recent window: untouched, reasoning included.
+	for (const { i } of assistants.slice(-2)) assert.ok("keep" in plans[i], "recent replies are reused as they were");
+
+	// Reasoning that is kept while the answer changes goes back in front of it with the separator.
+	const src = [asst("R", "A")];
+	const sent = toOpenAI(src);
+	const edited = sent.map((m) => ({ ...m, content: "A2" }));
+	const p = planRebuild(src, sent, edited)[0] as any;
+	assert.equal(p.replace.content[0].text, "R" + SEP + "A2");
+	console.log("ok  reasoning is split from the answer; old reasoning goes first, replies stay");
+}
+
+// --- 6. the chat profile drops whole replies only when it really has to --------
+{
+	const SEP = "__LM_STUDIO_INTERNAL_LSEP_SYNTHETIC_REASONING_END_f4e9a8d2c6b14d0c9e5f3a7b8c1d2e6a__\n";
+	const think = (n: number) => `step ${n}: ` + "weighing the options carefully and listing alternatives. ".repeat(30 + n * 8);
+	const msgs: FakeMsg[] = [];
+	for (let i = 0; i < 7; i++) {
+		msgs.push(new FakeMsg("user", `question number ${i}: ` + "details ".repeat(10)));
+		msgs.push(new FakeMsg("assistant", think(i) + SEP + `answer ${i}: ` + "the useful content of the reply. ".repeat(6)));
+	}
+	msgs.push(new FakeMsg("user", "and the next question"));
+	const chat = join(ROOT, "profiles", "lmstudio-chat.toml");
+	assert.ok(existsSync(chat), "profiles/lmstudio-chat.toml must exist");
+	const dropped = (target: number, config?: string) => {
+		const { oa, compacted } = compactViaBinary(msgs, target, config);
+		return msgs.length - planRebuild(msgs, oa, compacted).length;
+	};
+	let better = 0;
+	for (let target = 800; target <= 4000; target += 100) {
+		const d = dropped(target);
+		const c = dropped(target, chat);
+		assert.ok(c <= d, `target ${target}: the chat profile dropped ${c} messages, the default ${d}`);
+		if (d > 0 && c === 0) better++;
+	}
+	assert.ok(better > 0, "expected targets where the default drops replies and the chat profile does not");
+	console.log(`ok  chat profile never drops more than the default; it avoided drops at ${better} of 33 targets`);
 }

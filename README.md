@@ -77,9 +77,9 @@ into its own agent directory.
 ### With LM Studio (experimental)
 
 [`integrations/lmstudio`](integrations/lmstudio) is a plugin that compacts a
-chat's history before each request. Experimental: it builds, registers with
-`lms dev` and its conversion logic is tested offline, but it has not been run
-in a real chat yet. See its README.
+chat's history before each request. Experimental: checked by hand in LM Studio
+0.4.31 (it loads, can be toggled per chat, and compacted a chat), with tool
+calls and long sessions still untested. See its README.
 
 ### With llama.cpp directly
 

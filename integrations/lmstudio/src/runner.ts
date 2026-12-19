@@ -20,6 +20,22 @@ export function resolveBin(configured: string): string {
 	return "minimini";
 }
 
+/**
+ * The profile to run with: the configured one, else profiles/lmstudio-chat.toml
+ * from the repo (found like the binary), else none (built-in defaults).
+ */
+export function resolveProfile(configured: string): string {
+	if (configured) return configured;
+	const roots = [process.cwd(), typeof __dirname === "string" ? dirname(__dirname) : ""].filter(Boolean);
+	for (const r of roots) {
+		for (const up of ["..\\..", "../.."]) {
+			const p = join(r, up, "profiles", "lmstudio-chat.toml");
+			if (existsSync(p)) return p;
+		}
+	}
+	return "";
+}
+
 /** Run `minimini compact`, resolving with the output text and its report. */
 export function runCompactor(
 	bin: string,

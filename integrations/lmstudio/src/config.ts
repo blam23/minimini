@@ -12,7 +12,7 @@ export const configSchematics = createConfigSchematics()
 		"string",
 		{
 			displayName: "Profile (TOML)",
-			subtitle: "Path to a minimini profile, e.g. profiles/gemma4-lmstudio.toml. Empty = built-in defaults.",
+			subtitle: "Path to a minimini profile, e.g. profiles/gemma4-lmstudio.toml. Empty = profiles/lmstudio-chat.toml from the repo if found, else built-in defaults.",
 			placeholder: "path/to/minimini/profiles/gemma4-lmstudio.toml",
 		},
 		"",

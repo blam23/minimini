@@ -27,6 +27,26 @@ export interface OaMessage {
 	_mm: number;
 	/** For tool messages split from one LM Studio message: which result part. */
 	_mmPart?: number;
+	/** Assistant reasoning, split from the answer so minimini can drop old reasoning on its own. */
+	reasoning_content?: string;
+	/** The separator LM Studio put between reasoning and answer, to put back when rebuilding. */
+	_sep?: string;
+}
+
+const SEPARATOR = /__LM_STUDIO_INTERNAL_LSEP_SYNTHETIC_REASONING_END_[0-9a-f]+__\n?/g;
+
+/**
+ * LM Studio hands an assistant message over as one text: the reasoning, a
+ * synthetic separator, then the answer. Without splitting, reasoning (often
+ * two thirds of the tokens) cannot be removed separately and whole replies get
+ * dropped instead. The last separator wins; earlier ones stay inside the
+ * reasoning.
+ */
+export function splitReasoning(text: string): { reasoning: string; sep: string; answer: string } | null {
+	let last: RegExpMatchArray | undefined;
+	for (const m of text.matchAll(SEPARATOR)) last = m;
+	if (!last || last.index === undefined) return null;
+	return { reasoning: text.slice(0, last.index), sep: last[0], answer: text.slice(last.index + last[0].length) };
 }
 
 export function toOpenAI(messages: MsgLike[]): OaMessage[] {
@@ -46,7 +66,11 @@ export function toOpenAI(messages: MsgLike[]): OaMessage[] {
 			});
 			return;
 		}
-		const msg: OaMessage = { role, content: m.getText(), _mm: i };
+		const text = m.getText();
+			const split = role === "assistant" ? splitReasoning(text) : null;
+			const msg: OaMessage = split
+				? { role, content: split.answer, ...(split.reasoning ? { reasoning_content: split.reasoning } : {}), _sep: split.sep, _mm: i }
+				: { role, content: text, _mm: i };
 		if (role === "assistant") {
 			const calls = m.getToolCallRequests();
 			if (calls.length) {
@@ -143,12 +167,16 @@ export function planRebuild(original: MsgLike[], oa: OaMessage[], compacted: OaM
 			continue;
 		}
 		const sameCalls = JSON.stringify(k.tool_calls ?? []) === JSON.stringify(w.tool_calls ?? []);
-		if (k.content === w.content && sameCalls) {
+		const sameReasoning = (k.reasoning_content ?? "") === (w.reasoning_content ?? "");
+		if (k.content === w.content && sameCalls && sameReasoning) {
 			plans.push({ keep: i });
 			continue;
 		}
 		const content: Array<any> = [];
-		if (k.content) content.push({ type: "text", text: k.content });
+		// Reasoning minimini kept goes back in front of the answer with LM Studio's
+		// separator; reasoning it removed is simply gone.
+		const text = k.reasoning_content ? k.reasoning_content + (k._sep ?? "\n") + k.content : k.content;
+		if (text) content.push({ type: "text", text });
 		for (const tc of k.tool_calls ?? []) {
 			content.push({
 				type: "toolCallRequest",

@@ -10,7 +10,7 @@ import {
 	toOpenAI,
 	visibleChars,
 } from "./core";
-import { resolveBin, runCompactor } from "./runner";
+import { resolveBin, resolveProfile, runCompactor } from "./runner";
 
 /** Boundaries per conversation, so the compacted prefix stays byte-stable. */
 const states = new Map<string, Boundaries>();
@@ -69,7 +69,8 @@ async function compact(
 	const args = ["compact", "--mode", "stable", "--target", String(target), "--report", "-"];
 	if (st?.cutoff !== undefined) args.push("--prev-cutoff", String(st.cutoff));
 	if (st?.drop !== undefined) args.push("--prev-drop", String(st.drop));
-	if (cfg.profile) args.push("--config", cfg.profile);
+	const profile = resolveProfile(cfg.profile);
+	if (profile) args.push("--config", profile);
 
 	const { out, report } = await runCompactor(resolveBin(cfg.binary), JSON.stringify({ messages: oa }), args, TIMEOUT_MS, signal);
 	if (report.cutoff_step === 0 && report.drop_step === 0 && report.tokens_after === report.tokens_before) return { chat };
