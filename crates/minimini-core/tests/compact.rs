@@ -33,6 +33,7 @@ fn run2(
             target,
             prev_cutoff: prev,
             prev_drop,
+            hold: None,
         },
     )
     .unwrap()
@@ -429,4 +430,290 @@ fn config_validation_rejects_bad_ranges() {
     assert!(Config::from_toml("[tokens]\nscale = 0.0").is_err());
     assert!(Config::from_toml("[tokens]\nscale = -1.0").is_err());
     assert!(Config::from_toml("[stable]\nlow_water = 1.5").is_err());
+}
+
+// ---- ingestion cap and saved-output hints --------------------------------
+
+use minimini_core::config::{CapConfig, StageConfig};
+
+fn call(id: &str, name: &str, args: Value) -> Value {
+    serde_json::json!({"role": "assistant", "content": null,
+        "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": args.to_string()}}]})
+}
+
+fn result(id: &str, text: String) -> Value {
+    serde_json::json!({"role": "tool", "tool_call_id": id, "content": text})
+}
+
+/// A listing that ends the way Pi's bash tool ends a truncated output.
+fn big_listing(tag: &str, lines: usize) -> String {
+    let mut s: String = (0..lines)
+        .map(|i| format!("{tag}/entry_{i:05}.o\n"))
+        .collect();
+    s.push_str(
+        "\n[Showing lines 1-5000 of 9000 (50.0KB limit). Full output: C:\\tmp\\pi-bash-abc123.log]",
+    );
+    s
+}
+
+fn cap_cfg(mode: Mode, max_tokens: u32) -> Config {
+    let mut c = cfg(mode);
+    c.stages.insert(
+        1,
+        StageConfig::Cap(CapConfig {
+            max_tokens,
+            ..CapConfig::default()
+        }),
+    );
+    c
+}
+
+fn run_cfg(
+    input: &str,
+    c: Config,
+    target: Target,
+    prev: Option<u32>,
+) -> (String, minimini_core::Report) {
+    let c = Compactor::new(c);
+    compact_json(
+        input,
+        &c,
+        &Request {
+            target,
+            prev_cutoff: prev,
+            prev_drop: None,
+            hold: None,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn cap_cuts_newest_oversized_result_even_under_budget() {
+    let file_text: String = (0..800)
+        .map(|i| format!("const line_{i} = {i};\n"))
+        .collect();
+    let msgs = vec![
+        serde_json::json!({"role": "user", "content": "list the build dir, then read the file"}),
+        call("c1", "bash", serde_json::json!({"command": "ls -R target"})),
+        result("c1", big_listing("target", 4000)),
+        call("c2", "read", serde_json::json!({"path": "src/big.js"})),
+        result("c2", file_text.clone()),
+    ];
+    let input = Value::Array(msgs.clone()).to_string();
+    for mode in [Mode::Budget, Mode::Stable] {
+        // Far under budget: only the cap may touch anything.
+        let (out, rep) = run_cfg(&input, cap_cfg(mode, 500), Target::Tokens(10_000_000), None);
+        let out = messages(&out);
+        assert_paired(&out);
+        let listing = out[2]["content"].as_str().unwrap();
+        assert!(
+            listing.len() < msgs[2]["content"].as_str().unwrap().len() / 5,
+            "{mode:?}: not capped"
+        );
+        assert!(listing.contains("output capped"), "{mode:?}: {listing}");
+        assert!(
+            listing.contains(r"C:\tmp\pi-bash-abc123.log"),
+            "{mode:?}: missing saved path"
+        );
+        assert!(listing.contains("do not re-run the command"), "{mode:?}");
+        // Reads and everything else are untouched, byte for byte.
+        assert_eq!(
+            out[4]["content"].as_str().unwrap(),
+            file_text,
+            "{mode:?}: read was capped"
+        );
+        assert_eq!(out[0], msgs[0]);
+        assert_eq!(out[1], msgs[1]);
+        assert!(rep.tokens_after < rep.tokens_before);
+        assert!(
+            rep.stages.iter().any(|s| s.name == "cap"),
+            "{mode:?}: {rep:?}"
+        );
+    }
+}
+
+#[test]
+fn cap_is_off_unless_configured() {
+    let msgs = vec![
+        serde_json::json!({"role": "user", "content": "go"}),
+        call("c1", "bash", serde_json::json!({"command": "ls -R"})),
+        result("c1", big_listing("x", 4000)),
+    ];
+    let input = Value::Array(msgs).to_string();
+    for mode in [Mode::Budget, Mode::Stable] {
+        let (out, _) = run(&input, mode, Target::Tokens(10_000_000), None);
+        assert_eq!(
+            out, input,
+            "{mode:?}: default config must not touch an under-budget history"
+        );
+    }
+}
+
+#[test]
+fn capped_prefix_is_byte_stable_as_history_grows() {
+    let mut msgs = vec![
+        serde_json::json!({"role": "user", "content": "explore"}),
+        call("c1", "bash", serde_json::json!({"command": "ls -R"})),
+        result("c1", big_listing("a", 4000)),
+    ];
+    let first = run_cfg(
+        &Value::Array(msgs.clone()).to_string(),
+        cap_cfg(Mode::Stable, 500),
+        Target::Tokens(10_000_000),
+        None,
+    )
+    .0;
+    for i in 0..4 {
+        let id = format!("n{i}");
+        msgs.push(call(
+            &id,
+            "bash",
+            serde_json::json!({"command": format!("echo {i}")}),
+        ));
+        msgs.push(result(&id, format!("{i}\n")));
+    }
+    msgs.push(call(
+        "big2",
+        "bash",
+        serde_json::json!({"command": "find ."}),
+    ));
+    msgs.push(result("big2", big_listing("b", 4000)));
+    let second = run_cfg(
+        &Value::Array(msgs).to_string(),
+        cap_cfg(Mode::Stable, 500),
+        Target::Tokens(10_000_000),
+        None,
+    )
+    .0;
+    let (a, b) = (messages(&first), messages(&second));
+    assert_eq!(
+        a[..],
+        b[..a.len()],
+        "earlier messages must stay byte-identical"
+    );
+    assert!(
+        b[b.len() - 1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("output capped")
+    );
+}
+
+#[test]
+fn stubs_point_to_saved_output_and_ranged_reads() {
+    let body: String = (0..400)
+        .map(|i| format!("const item_{i} = {i}; // some code\n"))
+        .collect();
+    let mut msgs = vec![serde_json::json!({"role": "user", "content": "work on the site"})];
+    msgs.push(call(
+        "l1",
+        "bash",
+        serde_json::json!({"command": "ls -R target"}),
+    ));
+    msgs.push(result("l1", big_listing("old", 2500)));
+    msgs.push(call(
+        "r1",
+        "read",
+        serde_json::json!({"path": "a/very/old/file.js"}),
+    ));
+    msgs.push(result("r1", body));
+    // Three other files touched afterwards, so r1 is no longer pinned.
+    for (n, p) in ["b.js", "c.js", "d.js"].iter().enumerate() {
+        let id = format!("p{n}");
+        msgs.push(call(&id, "read", serde_json::json!({"path": p})));
+        msgs.push(result(&id, format!("export const {n} = {n};\n")));
+    }
+    for i in 0..40 {
+        let id = format!("b{i}");
+        msgs.push(call(
+            &id,
+            "bash",
+            serde_json::json!({"command": format!("curl -s https://example.com/{i}")}),
+        ));
+        msgs.push(result(&id, format!("{}\n", "<div>noise</div>".repeat(150))));
+    }
+    let input = Value::Array(msgs).to_string();
+    for mode in [Mode::Budget, Mode::Stable] {
+        let (out, rep) = run(&input, mode, Target::Ratio(0.2), None);
+        assert!(rep.met, "{mode:?}: {rep:?}");
+        let out = messages(&out);
+        let content = |id: &str| {
+            out.iter()
+                .find(|m| m["tool_call_id"] == id)
+                .map(|m| m["content"].as_str().unwrap().to_string())
+        };
+        // Either dropped with its whole step, or stubbed with the hint.
+        if let Some(l1) = content("l1") {
+            assert!(l1.starts_with("[minimini:"), "{mode:?}: {l1}");
+            assert!(
+                l1.contains(r"C:\tmp\pi-bash-abc123.log") && l1.contains("do not re-run"),
+                "{mode:?}: {l1}"
+            );
+        }
+        // Budget mode stops at the goal and may leave r1 untouched; stable
+        // mode masks everything before its cutoff.
+        if let Some(r1) = content("r1").filter(|_| mode == Mode::Stable) {
+            assert!(
+                r1.contains("re-read the file before editing it"),
+                "{mode:?}: {r1}"
+            );
+            assert!(
+                r1.contains("offset/limit"),
+                "{mode:?}: large read stub lacks the ranged-read hint: {r1}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recent_edits_survive_dropping_so_work_is_not_redone() {
+    let mut msgs = vec![
+        serde_json::json!({"role": "user", "content": "move the card and lowercase the name"}),
+    ];
+    msgs.push(call(
+        "e1",
+        "edit",
+        serde_json::json!({"path": "site.js", "edits": [{"oldText": "Minimini", "newText": "minimini"}]}),
+    ));
+    msgs.push(result(
+        "e1",
+        "Successfully replaced 1 block(s) in site.js.".into(),
+    ));
+    for i in 0..60 {
+        let id = format!("b{i}");
+        msgs.push(call(
+            &id,
+            "bash",
+            serde_json::json!({"command": format!("grep -r thing{i} .")}),
+        ));
+        msgs.push(result(
+            &id,
+            format!("{}\n", "match: some line of output ".repeat(60)),
+        ));
+    }
+    let input = Value::Array(msgs).to_string();
+    let has_edit = |out: &str| {
+        let out = messages(out);
+        assert_paired(&out);
+        let call_kept = out.iter().any(|m| m["tool_calls"][0]["id"] == "e1");
+        let result_kept = out.iter().any(|m| m["tool_call_id"] == "e1");
+        assert_eq!(call_kept, result_kept, "call and result stay together");
+        call_kept
+    };
+    for mode in [Mode::Budget, Mode::Stable] {
+        let (out, rep) = run(&input, mode, Target::Ratio(0.05), None);
+        assert!(
+            has_edit(&out),
+            "{mode:?}: the edit step was dropped: {rep:?}"
+        );
+        // The same history with the protection off drops it, so the check above means something.
+        let mut c = cfg(mode);
+        c.tools.keep_write_steps = 0;
+        let (out, _) = run_cfg(&input, c, Target::Ratio(0.05), None);
+        assert!(
+            !has_edit(&out),
+            "{mode:?}: expected the edit step to be dropped without protection"
+        );
+    }
 }

@@ -227,6 +227,19 @@ pub(crate) fn sanitize_inline(s: &str, balance_brackets: bool, escape_backticks:
 /// Build the placeholder that replaces an elided tool output. It keeps the
 /// facts that matter for continuation: size, the first error, identifiers.
 pub fn stub(reason: &str, text: &str, tokens: u32, max_refs: usize) -> String {
+    stub_with(reason, text, tokens, max_refs, None)
+}
+
+/// Like [`stub`], and when the tool saved a full copy of the output
+/// (`saved`, see [`saved_output_path`]) tells the model to read or grep that
+/// file instead of running the command again.
+pub fn stub_with(
+    reason: &str,
+    text: &str,
+    tokens: u32,
+    max_refs: usize,
+    saved: Option<&str>,
+) -> String {
     let lines = memchr::memchr_iter(b'\n', text.as_bytes()).count() + 1;
     let mut s = format!("[minimini: {reason}; was {lines} lines, ~{tokens} tokens");
     if let Some(e) = first_error_line(text) {
@@ -242,6 +255,54 @@ pub fn stub(reason: &str, text: &str, tokens: u32, max_refs: usize) -> String {
             }
             s.push_str(&sanitize_inline(r, true, false));
         }
+    }
+    if let Some(p) = saved {
+        let _ = write!(s, "; {}", saved_hint(p));
+    }
+    s.push(']');
+    s
+}
+
+/// Reason suffix for stubs of large file reads: the model should fetch the
+/// part it needs rather than the whole file again, which would just be
+/// elided again.
+pub const LARGE_READ_HINT: &str = " (large file: read only the part you need, with offset/limit)";
+/// A read above this many tokens gets [`LARGE_READ_HINT`].
+pub const LARGE_READ_TOKENS: u32 = 1500;
+
+fn saved_hint(path: &str) -> String {
+    format!(
+        "full output saved at {}: read it with offset/limit or grep it, do not re-run the command",
+        sanitize_inline(path, true, false)
+    )
+}
+
+/// Path of a saved full copy of a truncated tool output, as announced near
+/// the end of the text (`Full output: <path>` followed by `]` or a newline).
+/// Only the last 400 bytes are searched.
+pub fn saved_output_path<'a>(text: &'a str, markers: &[String]) -> Option<&'a str> {
+    let tail = clip_tail(text, 400);
+    for m in markers {
+        if m.is_empty() {
+            continue;
+        }
+        if let Some(at) = tail.rfind(m.as_str()) {
+            let rest = &tail[at + m.len()..];
+            let end = rest.find([']', '\n', '\r']).unwrap_or(rest.len());
+            let p = rest[..end].trim();
+            if !p.is_empty() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Closing line for a result cut by the `cap` stage.
+pub fn cap_note(kept: u32, total: u32, saved: Option<&str>) -> String {
+    let mut s = format!("[minimini: output capped to ~{kept} of ~{total} tokens");
+    if let Some(p) = saved {
+        let _ = write!(s, "; {}", saved_hint(p));
     }
     s.push(']');
     s

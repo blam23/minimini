@@ -150,6 +150,16 @@ pub struct ToolsConfig {
     pub command_keys: Vec<String>,
     /// Tools whose results are never edited.
     pub exclude: Vec<String>,
+    /// Text a tool prints before the path of a saved full copy of a
+    /// truncated output (Pi's bash tool ends with `Full output: <path>`).
+    /// Stubs and the `cap` stage point the model at that file, so it can
+    /// read or grep it instead of re-running the command.
+    pub saved_output_markers: Vec<String>,
+    /// The most recent steps that wrote or edited a file are never dropped
+    /// (the call and its result stay). Dropping the only record of an edit
+    /// leaves the model with the user's request and no sign it was done, so
+    /// it does the work again. 0 disables.
+    pub keep_write_steps: u32,
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -185,6 +195,8 @@ impl Default for ToolsConfig {
             path_keys: strings(&["path", "file_path", "filePath", "filename", "file"]),
             command_keys: strings(&["command", "cmd", "script"]),
             exclude: Vec::new(),
+            saved_output_markers: strings(&["Full output: "]),
+            keep_write_steps: 6,
         }
     }
 }
@@ -232,6 +244,7 @@ impl Default for TokenConfig {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StageConfig {
     Normalize(NormalizeConfig),
+    Cap(CapConfig),
     Dedup(DedupConfig),
     Thinking(ThinkingConfig),
     Mask(MaskConfig),
@@ -253,6 +266,38 @@ impl Default for NormalizeConfig {
         Self {
             collapse_repeats: 3,
             squeeze_blank: true,
+        }
+    }
+}
+
+/// Ingestion cap: a result above `max_tokens` is cut to head + tail + error
+/// lines the moment it appears, even when the history is under budget and
+/// even in the newest step. The cut depends only on the result itself, so
+/// it never changes later and cannot disturb a cached prefix. Off by
+/// default (not in the default ladder); add `type = "cap"` to a profile.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CapConfig {
+    pub max_tokens: u32,
+    pub head_lines: usize,
+    pub tail_lines: usize,
+    /// Lines of context around each kept error line.
+    pub error_context: usize,
+    pub max_error_lines: usize,
+    /// Also cap file reads. Off: the model needs exact file text to edit,
+    /// and read tools have their own offset/limit.
+    pub include_reads: bool,
+}
+
+impl Default for CapConfig {
+    fn default() -> Self {
+        Self {
+            max_tokens: 3000,
+            head_lines: 40,
+            tail_lines: 60,
+            error_context: 2,
+            max_error_lines: 20,
+            include_reads: false,
         }
     }
 }

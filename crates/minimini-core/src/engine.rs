@@ -26,6 +26,14 @@ pub struct Request {
     pub prev_cutoff: Option<u32>,
     /// Stable mode: the drop step reported by the previous call.
     pub prev_drop: Option<u32>,
+    /// Stable mode: hysteresis ceiling in tokens (default: the target).
+    /// Previous boundaries are kept while the result stays within `hold`;
+    /// only when they stop fitting does everything move, to the low-water
+    /// mark below the target. With `hold` above the target, `target` is where
+    /// a move lands and `hold` is when one happens: the meaning of a
+    /// trigger/target pair. Without it, every call above the target moves the
+    /// boundaries again and the prompt cache is rewritten.
+    pub hold: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -91,6 +99,8 @@ impl Compactor {
             Target::Ratio(r) => (before as f64 * r) as u64,
         };
         let goal = (target as f64 * (1.0 - self.cfg.safety_margin)) as u64;
+        let hold_raw = req.hold.unwrap_or(target).max(target);
+        let hold = (hold_raw as f64 * (1.0 - self.cfg.safety_margin)) as u64;
         let steps = conv.step_count();
         let w = self.window(conv, goal);
         let first_protected = if steps > w { steps - w + 1 } else { 1 };
@@ -129,6 +139,8 @@ impl Compactor {
                         |_| true,
                     );
                     total = self.add_note(conv, total, window_start, true);
+                } else {
+                    total = self.run_always(conv, &mut rep, total, goal, n);
                 }
             }
             Mode::Stable => {
@@ -137,13 +149,13 @@ impl Compactor {
                 let maxk = if steps > w { first_protected } else { 0 };
                 let (pk, pd) = (req.prev_cutoff.unwrap_or(0), req.prev_drop.unwrap_or(0));
                 let hinted = pk > 0 && pk <= maxk && pd <= pk;
-                if total > goal || pk > 0 {
+                if total > hold || pk > 0 {
                     // Reuse the previous boundaries while they still fit: the
                     // rendering depends only on (input, k, d), so the prefix
                     // is byte-identical to the previous call's.
                     let reuse = if hinted {
                         let res = self.attempt(conv, before, goal, pk, pd);
-                        (res.0 <= goal).then_some((pk, pd, res))
+                        (res.0 <= hold).then_some((pk, pd, res))
                     } else {
                         None
                     };
@@ -189,8 +201,13 @@ impl Compactor {
                     rep.stages = res.1;
                     rep.cutoff_step = k;
                     rep.drop_step = d;
+                } else {
+                    // Nothing to compact; item-local always-on stages (the
+                    // ingestion cap) still apply, as they would inside any
+                    // later attempt, so the bytes do not change at that point.
+                    total = self.run_always(conv, &mut rep, total, goal, n);
                 }
-                if total > goal {
+                if total > hold {
                     // Budget fallback after the cutoff. Edits are oldest-first
                     // and grow monotonically with the conversation, but a
                     // later call may edit messages this one left alone.
@@ -217,7 +234,7 @@ impl Compactor {
         }
         rep.tokens_after = total;
         debug_assert_eq!(total, conv.total_tokens());
-        rep.met = total <= target;
+        rep.met = total <= hold_raw;
         rep.micros = t0.elapsed().as_micros() as u64;
         rep
     }
@@ -253,6 +270,22 @@ impl Compactor {
         w.max(min)
     }
 
+    /// Run only the stages that apply regardless of budget (`always`), over
+    /// the whole conversation.
+    fn run_always(
+        &self,
+        conv: &mut Conversation<'_>,
+        rep: &mut Report,
+        total: u64,
+        goal: u64,
+        n: usize,
+    ) -> u64 {
+        if !self.stages.iter().any(|s| s.always()) {
+            return total;
+        }
+        self.run(conv, rep, total, goal, true, 0..n, n, 0, |s| s.always())
+    }
+
     /// One stable-mode rendering: local stages everywhere, prefix stages
     /// before step `k`, steps before `d` dropped, then the note. Depends only
     /// on (input, k, d), so equal hints give byte-equal prefixes.
@@ -278,18 +311,8 @@ impl Compactor {
                     name: "drop_steps",
                     ..Default::default()
                 };
-                // Steps holding pinned content (and their tool calls) stay.
-                let mut keep = vec![false; ds];
-                for it in conv.items.iter().filter(|i| i.pinned) {
-                    let call_msg = it
-                        .call_item
-                        .map_or(it.msg as usize, |c| conv.items[c as usize].msg as usize);
-                    let mut m = call_msg;
-                    while m < ds && (m == call_msg || conv.messages[m].role == Role::Tool) {
-                        keep[m] = true;
-                        m += 1;
-                    }
-                }
+                // Pinned content and the latest write steps stay.
+                let keep = stages::protected_steps(conv, &self.cfg.tools, ds);
                 for (m, kept) in keep.iter().enumerate() {
                     if *kept {
                         continue;
@@ -324,18 +347,8 @@ impl Compactor {
         min: u32,
     ) -> u32 {
         let c = conv.step_start(k);
-        // Mirror `attempt`: steps holding pinned content (and their tool calls) stay.
-        let mut keep = vec![false; c];
-        for it in conv.items.iter().filter(|i| i.pinned) {
-            let call_msg = it
-                .call_item
-                .map_or(it.msg as usize, |ci| conv.items[ci as usize].msg as usize);
-            let mut m = call_msg;
-            while m < c && (m == call_msg || conv.messages[m].role == Role::Tool) {
-                keep[m] = true;
-                m += 1;
-            }
-        }
+        // Mirror `attempt`: pinned content and the latest write steps stay.
+        let keep = stages::protected_steps(conv, &self.cfg.tools, c);
         let mut saved = vec![0u64; c + 1];
         for m in 0..c {
             let msg = &conv.messages[m];
