@@ -53,9 +53,98 @@ is sent to the model.
    [`minimini.local.example.json`](integrations/pi/minimini.local.example.json)
    to `minimini.local.json` next to the extension (gitignored) to choose a
    profile and thresholds. `MINIMINI_*` environment variables override it.
+4. To use a different profile per model, add a `profiles` list to
+   `minimini.local.json`. The first entry whose `match` (a case-insensitive
+   regex tested against `provider/id`) fits the active model wins, and its
+   `config`, `trigger`, `target` and `capChars` replace the top-level ones.
+   Switching models in Pi (`/model`) takes effect on the next request and
+   forgets the old model's compaction boundaries. With `debug` on, Pi shows
+   which profile was picked. `node integrations/pi/test-profiles.mjs` tests
+   this.
+5. Pi has its own auto-compaction: past `window - 16384` tokens it asks the
+   model to summarize the whole history (slow, lossy, and it rewrites the
+   prompt cache). That point is usually just where minimini's trigger is, and
+   Pi checks first, so minimini never runs. By default the extension cancels
+   that threshold compaction while it manages the model (setting `takeover`,
+   `MINIMINI_TAKEOVER=0` to turn off). Manual `/compact` and overflow recovery
+   still work. This was found on a real Qwen4 session: a 36 s pause and a
+   fully re-processed prompt at 66k tokens, with no minimini compaction.
 
 This also works with `unsloth start pi`, which links `~/.pi/agent/extensions`
 into its own agent directory.
+
+### With LM Studio (experimental)
+
+[`integrations/lmstudio`](integrations/lmstudio) is a plugin that compacts a
+chat's history before each request. Experimental: it builds, registers with
+`lms dev` and its conversion logic is tested offline, but it has not been run
+in a real chat yet. See its README.
+
+### With llama.cpp directly
+
+[`tools/serve-gemma4.ps1`](tools/serve-gemma4.ps1) serves the Gemma 4 12B QAT
+GGUF (the file LM Studio downloaded) with `llama-server`
+(`winget install ggml.llamacpp`), on `127.0.0.1:8080`, in router mode (a
+preset file). Pi's llama.cpp extension only understands router mode; against
+a plain `llama-server -m` it cannot refresh its model list, keeps a stale
+4096-token context, and then sends `max_tokens=1`, which shows up as
+"Response was truncated before completion". On an RTX 3080 Ti the
+winget Vulkan build generates about 82 tok/s, faster than the CUDA build
+bundled with LM Studio (about 64). The default context is 64k, which fits a
+12 GB card (about 8.5 GiB for the model and cache). Gemma uses sliding-window
+attention, and llama.cpp re-processes most of the prompt after an edit to
+earlier history, so the tuned profile
+[`profiles/gemma4-llamacpp.toml`](profiles/gemma4-llamacpp.toml) is meant to
+be used with a `profiles` entry of trigger 0.85 / target 0.40 (see the
+[Pi section](#with-pi)): compaction moves rarely, and each move is a single
+re-process. `--swa-full` would avoid it but did not fit in 12 GB.
+
+### Tune a profile for your own model
+
+`tools/tune.mjs` measures your model and writes a profile. It works with any
+OpenAI-compatible endpoint (LM Studio, llama.cpp, Ollama, vLLM) and
+needs only Node 22+ and a built binary.
+
+```sh
+node tools/tune.mjs --base http://127.0.0.1:1234/v1 --name my-model
+node tools/tune.mjs --base ... --name my-model --tools request-tools.json
+```
+
+1. **Calibrate** (measured): sends synthetic sessions with `max_tokens=1` and
+   fits `tokens.scale` and `message_overhead` to the server's own
+   `usage.prompt_tokens`.
+2. **Cache probe** (measured): times prompt edits at 5%, 50% and 95% of the
+   prompt. A flexible cache recomputes only what follows the edit; a rigid one
+   (hybrid/recurrent models) recomputes nearly everything, so `low_water` is
+   set low to compact rarely.
+3. **Tool names** (your local model, validated): given the harness's `tools`
+   array, the model sorts tools into read / write / shell and names their
+   path and command arguments. Claims about tools or arguments that do not
+   exist in the real schema are discarded.
+
+The result is checked with the real parser before it is written to
+`profiles/<name>.toml`. Probe timing is wall-clock, so close other GPU work
+first; a profile's header records the numbers it was based on.
+
+### Check settings on your own sessions
+
+`tools/replay.mjs` runs recorded Pi sessions
+(`~/.pi/agent/sessions/<project>/*.jsonl`) through the real extension under any
+window, trigger, target and profile, and reports what the llama.cpp prompt
+cache would have paid: turns where already-cached text had to change, tokens
+re-processed because of that, prompt sizes, and re-reads of files that were
+already stubbed.
+
+```sh
+node tools/replay.mjs session.jsonl --window 65536 --trigger 0.85 --target 0.4 \
+  --config profiles/gemma4-llamacpp.toml --cap 12000
+```
+
+On two real Gemma 4 sessions (96 turns), the first settings tried re-processed
+410k tokens; trigger/target hysteresis (`hold`) cut that to 348k, and a 64k
+window with trigger 0.85 / target 0.40 cut it to 99k. The model's own
+behaviour is whatever it was when recorded, so this measures the compaction,
+not how the model would react to it.
 
 ## How it works
 
@@ -70,6 +159,18 @@ stops as soon as the goal is met:
 | `mask` | old tool results become stubs with size, first error, paths and codes | "The Complexity Trap" (≈50% cheaper, same solve rate), SWE-agent |
 | `truncate` | huge results become head + tail + error lines | Codex CLI head/tail split |
 | `drop_oldest` | remove whole old steps | OpenHands amortized forgetting |
+
+Stubs and capped results point the model at the saved copy when the tool
+kept one (Pi's bash tool ends truncated output with `Full output: <path>`;
+see `tools.saved_output_markers`): "read it with offset/limit or grep it, do
+not re-run the command". Stubs of large file reads say to read only the part
+needed. Without this, a stub that says "re-read the file" can send the model
+into a loop of reading the same big file (seen with Gemma 4 in Pi).
+
+To use `cap` with the Pi extension, add `[[stages]] type = "cap"` to the
+profile (see `profiles/gemma4-llamacpp.toml`) and set `capChars` (for example
+12000) in `minimini.local.json`, so the extension also calls minimini below
+the compaction trigger when a single result is that long.
 
 Things that are never lost:
 
@@ -92,6 +193,11 @@ Things that are never lost:
     `--prev-drop`; they are reused while they fit.
   - When they must move, they jump to a low-water mark so they hold for a
     while.
+  - `--hold N` (tokens, above `--target`) adds hysteresis: the previous
+    boundaries are kept while the result fits `N`, and a move lands at the
+    target. Without it every call above the target moves them again, and the
+    server's prompt cache is rewritten. The Pi extension passes the trigger
+    level as `N` (setting `hold`, on by default).
 
 **Hybrid and recurrent models** (Qwen3-Next/Qwen4-style, Mamba hybrids):
 llama.cpp can only resume these from context checkpoints. Any change to
@@ -123,6 +229,8 @@ Measured on synthetic sessions:
 - `crates/minimini-core`: IR, formats, stages, engine. No I/O.
 - `crates/minimini-cli`: the `minimini` binary.
 - `integrations/pi`: the Pi extension and a mock-Pi test harness (Node 22.6+).
+- `integrations/lmstudio`: the LM Studio plugin (experimental).
+- `tools/`: `tune.mjs` (measure a model, write a profile), `replay.mjs` (replay Pi sessions to compare settings), `serve-gemma4.ps1` (serve Gemma 4 with llama.cpp).
 - `profiles/`: TOML presets.
 - `assets/`: logo. `*-path.svg` are the same logos with the text converted to outlines, so they do not depend on an installed font; the README and the site use those. The font-based `logo.svg`, `mark.svg` and `wordmark-*.svg` come from `python assets/make_logo.py`.
 - `docs/`: the GitHub Pages site; deployed by `.github/workflows/pages.yml`.
