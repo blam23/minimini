@@ -41,7 +41,7 @@ body {
   background: var(--bg);
   color: var(--fg);
   line-height: 1.65;
-  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 .container {
@@ -88,9 +88,9 @@ header.site .container {
 .brand {
   color: var(--fg);
   font-family: var(--serif);
-  font-weight: 600;
+  font-weight: 700;
   font-size: 1.2rem;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
   text-decoration: none;
 }
 
@@ -126,8 +126,8 @@ h1 {
   margin: 0 0 0.9rem;
   font-family: var(--serif);
   font-size: clamp(2rem, 5vw, 2.85rem);
-  font-weight: 600;
-  letter-spacing: -0.02em;
+  font-weight: 700;
+  letter-spacing: -0.015em;
   line-height: 1.12;
   max-width: 22ch;
 }
@@ -136,8 +136,8 @@ h2 {
   margin: 0 0 0.65rem;
   font-family: var(--serif);
   font-size: 1.5rem;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
 
 .sec-num {
@@ -289,11 +289,15 @@ section:last-of-type { border-bottom: none; }
   border-left: 3px solid transparent;
   font-size: 0.8rem;
   line-height: 1.5;
-  transition: background-color 0.25s ease, border-left-color 0.25s ease, opacity 0.25s ease;
+  transition: background-color 0.25s ease, border-left-color 0.25s ease;
 }
 .demo-row:last-child { border-bottom: none; }
 
-.demo-rows.active .demo-row.idle { opacity: 0.52; }
+.demo-rows.active .demo-row.idle .demo-body,
+.demo-rows.active .demo-row.idle .demo-role,
+.demo-rows.active .demo-row.idle .demo-row-tok {
+  color: var(--fg-dim);
+}
 
 .demo-row.changed {
   background: var(--accent-bg);

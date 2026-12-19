@@ -375,8 +375,14 @@ if (tabsEl && rowsEl) {
       }
 
       if (animate && (contentChanged || badgeChanged) && !reduced) {
+        node.row.classList.remove("pulse");
         void node.row.offsetWidth;
         node.row.classList.add("pulse");
+        node.row.addEventListener(
+          "animationend",
+          () => node.row.classList.remove("pulse"),
+          { once: true },
+        );
       }
     });
 
