@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg">
-    <img alt="minimini: fast, LLM-free context compaction" src="assets/wordmark-light.svg" width="560">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark-path.svg">
+    <img alt="minimini: fast, LLM-free context compaction" src="assets/wordmark-light-path.svg" width="380">
   </picture>
 </p>
 
@@ -124,7 +124,7 @@ Measured on synthetic sessions:
 - `crates/minimini-cli`: the `minimini` binary.
 - `integrations/pi`: the Pi extension and a mock-Pi test harness (Node 22.6+).
 - `profiles/`: TOML presets.
-- `assets/`: logo; regenerate with `python assets/make_logo.py`.
+- `assets/`: logo. `*-path.svg` are the same logos with the text converted to outlines, so they do not depend on an installed font; the README and the site use those. The font-based `logo.svg`, `mark.svg` and `wordmark-*.svg` come from `python assets/make_logo.py`.
 - `docs/`: the GitHub Pages site; deployed by `.github/workflows/pages.yml`.
 
 To add a stage, implement `stages::Stage` and register it in

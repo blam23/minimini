@@ -1,6 +1,10 @@
 ﻿"""Generate the minimini wordmark and favicon monogram in the Paper theme.
 
     python assets/make_logo.py        # writes assets/*.svg
+
+The `*-path.svg` files next to these are the same artwork with the text
+converted to outlines (no font dependency). The README and the docs site use
+those; this script only writes the font-based sources.
 """
 
 from pathlib import Path
