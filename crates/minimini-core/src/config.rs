@@ -65,7 +65,43 @@ impl Default for Config {
 
 impl Config {
     pub fn from_toml(s: &str) -> Result<Self, String> {
-        toml::from_str(s).map_err(|e| e.to_string())
+        let cfg: Self = toml::from_str(s).map_err(|e| e.to_string())?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let check_frac = |name: &str, v: f64, allow_one: bool| -> Result<(), String> {
+            let max_ok = if allow_one { v <= 1.0 } else { v < 1.0 };
+            if !v.is_finite() || v < 0.0 || !max_ok {
+                let bound = if allow_one {
+                    "[0.0, 1.0]"
+                } else {
+                    "[0.0, 1.0)"
+                };
+                return Err(format!("{name} must be in {bound}, got {v}"));
+            }
+            Ok(())
+        };
+        check_frac("safety_margin", self.safety_margin, false)?;
+        check_frac("window_max_fraction", self.window_max_fraction, true)?;
+        check_frac("stable.low_water", self.stable.low_water, true)?;
+        check_frac("stable.drop_low_water", self.stable.drop_low_water, true)?;
+        if !self.tokens.scale.is_finite() || self.tokens.scale <= 0.0 {
+            return Err(format!(
+                "tokens.scale must be finite and > 0, got {}",
+                self.tokens.scale
+            ));
+        }
+        if self.stable.quantum_steps == 0 {
+            return Err("stable.quantum_steps must be >= 1".into());
+        }
+        for s in &self.stages {
+            if let StageConfig::Mask(m) = s {
+                check_frac("stages.mask.pin_max_fraction", m.pin_max_fraction, true)?;
+            }
+        }
+        Ok(())
     }
 }
 

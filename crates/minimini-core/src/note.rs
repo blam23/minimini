@@ -60,10 +60,11 @@ impl<'a> Tally<'a> {
             if i > 0 {
                 out.push_str(", ");
             }
+            let clean = text::sanitize_inline(s, true, quote);
             if quote {
-                let _ = write!(out, "`{s}`");
+                let _ = write!(out, "`{clean}`");
             } else {
-                out.push_str(s);
+                out.push_str(&clean);
             }
             if *c > 1 {
                 let _ = write!(out, " (×{c})");

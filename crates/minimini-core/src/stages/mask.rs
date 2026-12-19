@@ -37,10 +37,7 @@ impl Stage for Mask {
             let it = &cx.conv.items[i];
             match it.kind {
                 Kind::ToolResult => {
-                    if it.pinned
-                        || it.tokens < self.0.min_tokens
-                        || it.text().starts_with("[minimini:")
-                    {
+                    if it.pinned || it.tokens < self.0.min_tokens || it.stubbed {
                         continue;
                     }
                     let reason = if cx.is_read(i) {
@@ -51,6 +48,7 @@ impl Stage for Mask {
                     let s = text::stub(reason, it.text(), it.tokens, self.0.max_refs);
                     if (s.len() as u64) < it.text().len() as u64 {
                         cx.set(i, s);
+                        cx.conv.items[i].stubbed = true;
                     }
                 }
                 Kind::ToolCall => {

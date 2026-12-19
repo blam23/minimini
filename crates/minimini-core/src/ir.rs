@@ -69,6 +69,9 @@ pub struct Item<'a> {
     /// Set by stages for content that must survive (e.g. the latest read of
     /// a file being worked on); later stages and step dropping respect it.
     pub pinned: bool,
+    /// Set when a stage replaces this item with a `[minimini: ...]` stub so
+    /// later stages don't confuse attacker-controlled text with a stub.
+    pub stubbed: bool,
 }
 
 impl Item<'_> {
@@ -140,6 +143,7 @@ impl<'a> Conversation<'a> {
             it.edit = None;
             it.tokens = it.tokens_orig;
             it.pinned = false;
+            it.stubbed = false;
         }
     }
 

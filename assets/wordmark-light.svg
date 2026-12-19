@@ -1,13 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 260" width="1000" height="260">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 180" width="680" height="180">
   <title>minimini</title>
-  <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="40" y1="0" x2="365.28000000000003" y2="0"><stop offset="0" stop-color="#2DD4BF"/><stop offset="1" stop-color="#8B5CF6"/></linearGradient><filter id="s" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#000" flood-opacity="0.22"/></filter></defs>
-  <g fill="none" stroke="url(#g)" stroke-linecap="round" stroke-linejoin="round" filter="url(#s)">
-    <path d="M54.0,195.0 V95.0 A30.0,30.0 0 0 1 114.0,95.0 V195.0 M114.0,95.0 A30.0,30.0 0 0 1 174.0,95.0 V195.0" stroke-width="28.0"/>
-    <path d="M218.4,195.0 V135.0 A18.0,18.0 0 0 1 254.4,135.0 V195.0 M254.4,135.0 A18.0,18.0 0 0 1 290.4,135.0 V195.0" stroke-width="16.8"/>
-    <path d="M317.0,195.0 V159.0 A10.8,10.8 0 0 1 338.6,159.0 V195.0 M338.6,159.0 A10.8,10.8 0 0 1 360.2,159.0 V195.0" stroke-width="10.1"/>
-  </g>
-  <text x="421" y="148" fill="#15131F" font-family="Inter, 'Segoe UI', system-ui, sans-serif"
-        font-size="96" font-weight="700" letter-spacing="-2">minimini</text>
-  <text x="425" y="196" fill="#5B5870" font-family="Inter, 'Segoe UI', system-ui, sans-serif"
-        font-size="30" font-weight="500">fast, LLM-free context compaction</text>
+  <text x="340" y="96" text-anchor="middle" fill="#1C1917"
+        font-family="ui-serif, Georgia, 'Iowan Old Style', serif"
+        font-size="96" font-weight="600" letter-spacing="-3">minimini</text>
+  <text x="340" y="142" text-anchor="middle" fill="#57534E"
+        font-family="ui-monospace, 'Cascadia Code', Consolas, monospace"
+        font-size="22" font-weight="400">fast, LLM-free context compaction</text>
 </svg>

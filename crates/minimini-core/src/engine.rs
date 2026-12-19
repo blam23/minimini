@@ -154,7 +154,9 @@ impl Compactor {
                             // goal so they hold while the conversation grows.
                             let tgt = (goal as f64 * self.cfg.stable.low_water) as u64;
                             let (min_k, min_d) = if hinted { (pk, pd) } else { (0, 0) };
-                            let next = |x: u32, max: u32| ((x / q + 1) * q).min(max);
+                            let next = |x: u32, max: u32| {
+                                (x / q).saturating_add(1).saturating_mul(q).min(max)
+                            };
                             let mut k = if maxk > 0 {
                                 self.choose_cutoff(conv, total, tgt, maxk, q, min_k)
                             } else {
@@ -322,10 +324,23 @@ impl Compactor {
         min: u32,
     ) -> u32 {
         let c = conv.step_start(k);
+        // Mirror `attempt`: steps holding pinned content (and their tool calls) stay.
+        let mut keep = vec![false; c];
+        for it in conv.items.iter().filter(|i| i.pinned) {
+            let call_msg = it
+                .call_item
+                .map_or(it.msg as usize, |ci| conv.items[ci as usize].msg as usize);
+            let mut m = call_msg;
+            while m < c && (m == call_msg || conv.messages[m].role == Role::Tool) {
+                keep[m] = true;
+                m += 1;
+            }
+        }
         let mut saved = vec![0u64; c + 1];
         for m in 0..c {
             let msg = &conv.messages[m];
-            let s = if matches!(msg.role, Role::Assistant | Role::Tool) && !msg.dropped {
+            let s = if !keep[m] && matches!(msg.role, Role::Assistant | Role::Tool) && !msg.dropped
+            {
                 let r = msg.items.start as usize..msg.items.end as usize;
                 msg.overhead as u64 + conv.items[r].iter().map(|i| i.tokens as u64).sum::<u64>()
             } else {
@@ -467,10 +482,15 @@ impl Compactor {
 /// Boundary candidates: `min` itself (if > 0), multiples of `q` above it, and
 /// finally `max`.
 fn candidates(q: u32, min: u32, max: u32) -> impl Iterator<Item = u32> {
+    let q = q.max(1);
     let first = (min > 0 && min <= max).then_some(min);
-    let start = min / q + 1;
+    let start = (min / q).saturating_add(1);
     first
         .into_iter()
-        .chain((start..).map(move |i| i * q).take_while(move |&x| x < max))
+        .chain(
+            (start..)
+                .map_while(move |i| i.checked_mul(q))
+                .take_while(move |&x| x < max),
+        )
         .chain(std::iter::once(max))
 }

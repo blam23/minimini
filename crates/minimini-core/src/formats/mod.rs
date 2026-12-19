@@ -23,7 +23,6 @@ use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
-use xxhash_rust::xxh3::xxh3_64;
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -202,8 +201,8 @@ fn build<'a>(
         messages: Vec::with_capacity(raws.len()),
         items: Vec::with_capacity(raws.len() * 2),
     };
-    // call-id hash -> tool-call item index
-    let mut calls: foldhash::HashMap<u64, u32> = Default::default();
+    // call-id -> tool-call item index
+    let mut calls: foldhash::HashMap<Cow<'a, str>, u32> = Default::default();
     let mut step = 0u32;
 
     for (mi, raw) in raws.iter().enumerate() {
@@ -229,6 +228,7 @@ fn build<'a>(
                 tool_name: None,
                 call_item: None,
                 pinned: false,
+                stubbed: false,
             });
             conv.items.len() - 1
         };
@@ -275,7 +275,7 @@ fn build<'a>(
                                 let it = &mut conv.items[i];
                                 it.tool_name = p.name.map(|n| n.0);
                                 if let Some(id) = p.id {
-                                    calls.insert(xxh3_64(id.0.as_bytes()), i as u32);
+                                    calls.insert(id.0.clone(), i as u32);
                                     it.call_id = Some(id.0);
                                 }
                             }
@@ -287,10 +287,12 @@ fn build<'a>(
             }
         }
 
-        if let Some(out) = m.output {
-            // Pi bashExecution: user-run command output behaves like a tool result.
-            let i = push(&mut conv, Kind::ToolResult, Slot::Field("output"), out.0);
-            conv.items[i].tool_name = Some(Cow::Borrowed("bash"));
+        if m.role.0 == "bashExecution" {
+            if let Some(out) = m.output {
+                // Pi bashExecution: user-run command output behaves like a tool result.
+                let i = push(&mut conv, Kind::ToolResult, Slot::Field("output"), out.0);
+                conv.items[i].tool_name = Some(Cow::Borrowed("bash"));
+            }
         }
         if let Some(s) = m.summary {
             push(&mut conv, Kind::User, Slot::Field("summary"), s.0);
@@ -317,7 +319,7 @@ fn build<'a>(
                 let it = &mut conv.items[i];
                 it.tool_name = Some(tc.function.name.0);
                 if let Some(id) = tc.id {
-                    calls.insert(xxh3_64(id.0.as_bytes()), i as u32);
+                    calls.insert(id.0.clone(), i as u32);
                     it.call_id = Some(id.0);
                 }
             }
@@ -327,9 +329,7 @@ fn build<'a>(
         if role == Role::Tool {
             let id = m.tool_call_id.or(m.tool_call_id_pi).map(|c| c.0);
             let name = m.tool_name_pi.or(m.name).map(|c| c.0);
-            let call = id
-                .as_ref()
-                .and_then(|id| calls.get(&xxh3_64(id.as_bytes())).copied());
+            let call = id.as_ref().and_then(|id| calls.get(id).copied());
             for it in &mut conv.items[start as usize..] {
                 it.call_item = call;
                 it.call_id = id.clone();

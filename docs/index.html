@@ -8,27 +8,20 @@
   <meta property="og:title" content="minimini">
   <meta property="og:description" content="Fast, LLM-free compaction of agent conversation histories, aimed at local LLMs.">
   <meta property="og:image" content="assets/logo.png">
-  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;650;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=3">
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css?v=24">
 </head>
 <body>
 
 <header class="site">
   <div class="container">
-    <a class="brand" href="#top">
-      <img src="assets/mark.svg" alt="minimini">
-      <span>minimini</span>
-    </a>
-    <nav class="site">
-      <a href="#demo">Demo</a>
-      <a href="#features">Features</a>
-      <a href="#usage">Usage</a>
-      <a href="#how-it-works">How it works</a>
+    <a class="brand" href="#top">minimini</a>
+    <nav class="site" aria-label="Primary">
+      <a href="#demo">Walkthrough</a>
+      <a href="#pipeline">Pipeline</a>
+      <a href="#caveats">Caveats</a>
       <a href="#pi">Pi</a>
-      <a href="https://github.com/blam23/minimini">GitHub ↗</a>
+      <a href="https://github.com/blam23/minimini">GitHub</a>
     </nav>
   </div>
 </header>
@@ -36,236 +29,185 @@
 <main id="top">
 
 <section class="hero">
-  <div class="blob b1"></div>
-  <div class="blob b2"></div>
-  <div class="blob b3"></div>
   <div class="container">
-    <div class="badge"><span class="dot"></span>early &middot; MIT licensed</div>
-    <div class="mark-box">
-      <div class="mark-glow" aria-hidden="true"></div>
-      <img class="mark" src="assets/mark.svg" alt="minimini: three shrinking m's">
-    </div>
-    <h1>Context, minus the fluff.</h1>
-    <p class="tagline">
-      <strong>Fast, LLM-free compaction</strong> of agent conversation
-      histories. Deterministic rules, no model calls — the GPU stays with
-      your local model.
+    <p class="eyebrow">v0.1 &middot; MIT &middot; Rust CLI</p>
+    <h1>Fast, LLM-free context compaction.</h1>
+    <p class="lede">
+      Deterministic rules shrink agent conversation histories to a token
+      target in milliseconds, with no model calls—so your GPU stays with the
+      local model. Supports OpenAI-compatible chat (llama.cpp, Ollama, LM
+      Studio, vLLM) and Pi <code>AgentMessage[]</code>. Unedited messages pass
+      through byte-for-byte.
     </p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/blam23/minimini">View on GitHub</a>
-      <a class="btn secondary" href="#demo">Watch it compact ↓</a>
+      <a class="btn primary" href="https://github.com/blam23/minimini">View source</a>
+      <a class="btn secondary" href="#demo">Step through example</a>
     </div>
+
+    <div class="codeblock">
+      <div class="codeblock-bar"><span>shell</span><button class="copy-btn" type="button">copy</button></div>
+      <pre><code><span class="prompt">$</span> cargo build --release
+<span class="prompt">$</span> minimini compact <span class="flag">--target</span> 24000 &lt; request.json &gt; compacted.json
+<span class="prompt">$</span> minimini compact <span class="flag">--ratio</span> 0.4 <span class="flag">--mode</span> budget <span class="flag">-i</span> session.jsonl <span class="flag">-o</span> out.jsonl <span class="flag">--report</span> -
+<span class="prompt">$</span> minimini count <span class="flag">-i</span> request.json          <span class="cmt"># token estimates by kind</span>
+<span class="prompt">$</span> minimini default-config &gt; my.toml       <span class="cmt"># every knob, with defaults</span></code></pre>
+    </div>
+
+    <div class="codeblock">
+      <div class="codeblock-bar"><span>real output: minimini synth --steps 120 --seed 1 | minimini compact --target 24000 --report -</span></div>
+      <pre><code>{
+  "mode": "stable",
+  "tokens_before": 162010,
+  "tokens_after": 13434,
+  "goal": 22800,
+  "met": true,
+  "cutoff_step": 111,
+  "drop_step": 80,
+  "stability_broken": false,
+  "messages": 246,
+  "steps": 120,
+  "stages": [
+    { "name": "normalize",  "edits":  96, "saved":  16157, "micros": 1177 },
+    { "name": "dedup",      "edits":  89, "saved": 112260, "micros": 1516 },
+    { "name": "thinking",   "edits": 110, "saved":   1870, "micros":    2 },
+    { "name": "mask",       "edits":  20, "saved":  12494, "micros":  222 },
+    { "name": "drop_steps", "edits": 158, "saved":   5975, "micros":    0 }
+  ],
+  "micros": 13733
+}</code></pre>
+    </div>
+    <p class="note">
+      162k → 13.4k tokens across 246 messages in 13.7&nbsp;ms (single-threaded
+      release build on Windows).
+    </p>
   </div>
 </section>
-
-<div class="stats reveal">
-  <div class="container">
-    <div class="stat"><div class="num">~5–15&nbsp;ms</div><div class="lbl">per call in Pi</div></div>
-    <div class="stat"><div class="num">100–200&nbsp;MB/s</div><div class="lbl">single-threaded throughput</div></div>
-    <div class="stat"><div class="num">~50&times;</div><div class="lbl">faster than exact tokenization</div></div>
-    <div class="stat"><div class="num">1.9%</div><div class="lbl">median token-count error</div></div>
-  </div>
-</div>
 
 <section id="demo">
   <div class="container">
-    <p class="kicker reveal">Live demo</p>
-    <h2 class="reveal">Watch a session <span class="accent">get compacted</span></h2>
-    <p class="lede reveal">
-      A ladder of reductions, least lossy first. Each stage works oldest-first
-      and stops as soon as the goal is met — here, a 48k-token session shrunk
-      past a 24k target.
+    <h2><a class="sec-num" href="#demo">&sect;01</a>What compaction looks like</h2>
+    <p class="lede">
+      Simplified walkthrough showing one edit per stage. Unedited messages stay
+      verbatim; user and system messages are never touched.
     </p>
 
-    <div class="demo reveal" id="demo">
-      <div class="demo-head">
-        <span>session.json</span>
-        <span class="tok"><span id="tokNow">48,214</span> → <span class="after" id="tokAfter">…</span> tokens</span>
+    <div class="demo" id="demo-box">
+      <div class="demo-tabs" role="tablist" aria-label="Compaction stages" id="demoTabs"></div>
+
+      <div class="demo-summary">
+        <span id="demoDesc">Uncompacted session — use tabs, buttons, or arrow keys to step through.</span>
+        <span class="demo-tok" id="demoTok">14,180 tok</span>
       </div>
 
-      <div class="demo-track">
-        <div class="demo-fill" id="demoFill"></div>
-        <div class="demo-target"></div>
+      <div class="demo-bar" aria-hidden="true">
+        <div class="demo-bar-fill" id="demoBarFill"></div>
       </div>
 
-      <div class="demo-msgs" id="demoMsgs">
-        <div class="msg user"   data-w="46"  id="m0">user: fix the failing test in auth.rs</div>
-        <div class="msg thinking" data-w="88" id="m1">thinking… let me trace through the token validation</div>
-        <div class="msg tool"   data-w="95"  id="m2">tool: read_file src/auth.rs (4,120 tokens)</div>
-        <div class="msg assistant" data-w="30" id="m3">assistant: I see the issue — the expiry check is off by one</div>
-        <div class="msg tool"   data-w="70"  id="m4">tool: read_file src/session.rs (2,980 tokens)</div>
-        <div class="msg tool"   data-w="90"  id="m5">tool: bash cargo test auth (1,240 tokens, errors)</div>
-        <div class="msg thinking" data-w="80" id="m6">thinking… comparing the two approaches</div>
-        <div class="msg tool"   data-w="85"  id="m7">tool: edit src/auth.rs (exact replacement)</div>
-        <div class="msg tool"   data-w="98"  id="m8">tool: bash cargo test (3,410 tokens, full log)</div>
-        <div class="msg assistant" data-w="26" id="m9">assistant: all tests pass now</div>
-      </div>
+      <div class="demo-rows" id="demoRows"></div>
 
-      <div class="demo-stages" id="demoStages">
-        <span class="chip" data-stage="normalize">normalize</span>
-        <span class="chip" data-stage="dedup">dedup</span>
-        <span class="chip" data-stage="thinking">thinking</span>
-        <span class="chip" data-stage="mask">mask</span>
-        <span class="chip" data-stage="truncate">truncate</span>
-        <span class="chip" data-stage="drop_oldest">drop_oldest</span>
-      </div>
-
-      <div class="demo-result" id="demoResult">
-        <span class="check">✓</span>
-        <span>12,640 tokens &mdash; under target, compacted prefix byte-identical, cache stays warm.</span>
-      </div>
-      <button class="demo-replay" id="demoReplay" hidden>↻ replay</button>
-    </div>
-  </div>
-</section>
-
-<section id="features">
-  <div class="container">
-    <p class="kicker reveal">Why minimini?</p>
-    <h2 class="reveal">Built for <span class="accent">local LLMs</span></h2>
-    <div class="grid">
-      <div class="card reveal">
-        <div class="icon">⚡</div>
-        <h3>No model calls</h3>
-        <p>Deterministic rules run in milliseconds. Summarization is the
-        slowest part of your agent loop — here it's gone.</p>
-      </div>
-      <div class="card reveal">
-        <div class="icon">💾</div>
-        <h3>Byte-for-byte fidelity</h3>
-        <p>Unedited messages are copied byte-for-byte. OpenAI-compatible chat
-        (llama.cpp, Ollama, LM Studio, vLLM) and Pi <code>AgentMessage[]</code>.</p>
-      </div>
-      <div class="card reveal">
-        <div class="icon">🔥</div>
-        <h3>Cache-aware</h3>
-        <p>The default mode keeps the compacted prefix identical between
-        calls, so llama.cpp prefix caches stay warm.</p>
-      </div>
-      <div class="card reveal">
-        <div class="icon">🎯</div>
-        <h3>Calibrated tokens</h3>
-        <p>A single-pass heuristic with a median per-request error of 1.9%
-        against real server counts. Exact counts available with the
-        <code>hf</code> feature.</p>
-      </div>
-      <div class="card reveal">
-        <div class="icon">🛡️</div>
-        <h3>Never loses the plot</h3>
-        <p>User and system messages are never edited. A tool call never loses
-        its result. Recent file reads stay verbatim so edits keep working.</p>
-      </div>
-      <div class="card reveal">
-        <div class="icon">🧪</div>
-        <h3>Research-backed</h3>
-        <p>Every stage cites the paper or tool it came from — from the
-        Complexity Trap to Codex CLI's head/tail split.</p>
+      <div class="demo-foot">
+        <span class="demo-status" id="demoStatus">Stage 0 of 6</span>
+        <div class="demo-controls">
+          <button class="demo-btn" id="demoPrev" type="button">&larr; Prev</button>
+          <button class="demo-btn" id="demoNext" type="button">Next &rarr;</button>
+        </div>
       </div>
     </div>
   </div>
 </section>
 
-<section id="usage">
+<section id="pipeline">
   <div class="container">
-    <p class="kicker reveal">Usage</p>
-    <h2 class="reveal">One binary, <span class="accent">no daemon</span></h2>
-    <div class="term reveal">
-      <div class="term-bar"><i></i><i></i><i></i><span>minimini</span></div>
-      <pre><code><span class="cmd">cargo build --release</span>
-<span class="cmd">minimini compact <span class="flag">--target</span> 24000 &lt; request.json &gt; compacted.json</span>
-<span class="cmd">minimini compact <span class="flag">--ratio</span> 0.4 <span class="flag">--mode</span> budget <span class="flag">-i</span> session.jsonl <span class="flag">-o</span> out.jsonl <span class="flag">--report</span> -</span>
-<span class="cmd">minimini count <span class="flag">-i</span> request.json          <span class="cmt"># token estimates by kind</span></span>
-<span class="cmd">minimini default-config &gt; my.toml       <span class="cmt"># every knob, with defaults</span></span>
-<span class="cmd">minimini synth <span class="flag">--steps</span> 500 &gt; s.json     <span class="cmt"># synthetic session for testing</span></span></code></pre>
+    <h2><a class="sec-num" href="#pipeline">&sect;02</a>Pipeline</h2>
+    <p class="lede">Ordered least lossy first. Each stage stops as soon as the token goal is met.</p>
+
+    <table class="stages">
+      <thead>
+        <tr>
+          <th>Stage</th>
+          <th>Action</th>
+          <th>Reference</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>normalize</code></td>
+          <td>Strip ANSI escapes, resolve <code>\r</code> progress bars, collapse repeated lines. <span class="tag">lossless</span></td>
+          <td class="muted">—</td>
+        </tr>
+        <tr>
+          <td><code>dedup</code></td>
+          <td>Stub results superseded by an identical later call, or identical repeats.</td>
+          <td class="muted">TraceLite, AgentDiet</td>
+        </tr>
+        <tr>
+          <td><code>thinking</code></td>
+          <td>Drop old reasoning blocks (keeps the latest 1 by default).</td>
+          <td class="muted">Anthropic <code>clear_thinking</code></td>
+        </tr>
+        <tr>
+          <td><code>mask</code></td>
+          <td>Replace old tool outputs with stubs keeping size, first error, paths, and codes. Latest reads of the 3 most recently touched files stay pinned.</td>
+          <td class="muted">The Complexity Trap, SWE-agent</td>
+        </tr>
+        <tr>
+          <td><code>truncate</code></td>
+          <td>Cut oversized outputs to head + tail + error lines with context.</td>
+          <td class="muted">Codex CLI head/tail split</td>
+        </tr>
+        <tr>
+          <td><code>drop_oldest</code></td>
+          <td>Remove whole old assistant + tool steps (never user/system messages). Files and commands stay listed in a deterministic note.</td>
+          <td class="muted">OpenHands amortized forgetting</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout">
+      <strong>Modes.</strong>
+      <code>budget</code> makes the minimum oldest-first edits to hit the target.
+      <code>stable</code> (default) holds a masking cutoff and a drop step, and
+      only moves them to low-water marks when they no longer fit—keeping the
+      compacted prefix byte-identical for llama.cpp prefix caches.
     </div>
-    <p class="reveal" style="margin-top:1.2rem; color:var(--fg-muted)">
-      Input can be a JSON array of messages, a request object with
-      <code>messages</code> (other fields pass through untouched), or JSONL.
-      <code>--report -</code> prints a JSON report to stderr: tokens before
-      and after, the boundaries chosen, per-stage savings and timing.
-    </p>
   </div>
 </section>
 
-<section id="how-it-works">
+<section id="caveats">
   <div class="container">
-    <p class="kicker reveal">How it works</p>
-    <h2 class="reveal">A ladder of <span class="accent">reductions</span></h2>
-    <p class="lede reveal">Least lossy first. Each rung stops as soon as the goal is met.</p>
-
-    <div class="ladder">
-      <div class="rung reveal">
-        <h3>normalize <span class="tag">lossless</span></h3>
-        <p>Strip ANSI, resolve <code>\r</code> progress bars, collapse repeated lines.</p>
-      </div>
-      <div class="rung reveal">
-        <h3>dedup</h3>
-        <p>Stub results superseded by an identical later call, or identical repeats.</p>
-        <p class="src">TraceLite (41.75% of observations overlap) · AgentDiet</p>
-      </div>
-      <div class="rung reveal">
-        <h3>thinking</h3>
-        <p>Drop old reasoning blocks.</p>
-        <p class="src">Anthropic <code>clear_thinking</code> keeps 1</p>
-      </div>
-      <div class="rung reveal">
-        <h3>mask</h3>
-        <p>Old tool results become stubs with size, first error, paths and codes.</p>
-        <p class="src">The Complexity Trap (≈50% cheaper, same solve rate) · SWE-agent</p>
-      </div>
-      <div class="rung reveal">
-        <h3>truncate</h3>
-        <p>Huge results become head + tail + error lines.</p>
-        <p class="src">Codex CLI head/tail split</p>
-      </div>
-      <div class="rung reveal">
-        <h3>drop_oldest</h3>
-        <p>Remove whole old steps.</p>
-        <p class="src">OpenHands amortized forgetting</p>
-      </div>
-    </div>
-
-    <h3 class="reveal" style="margin-top:2.5rem">Things that are never lost</h3>
-    <ul class="checks reveal">
-      <li>User and system messages are never edited.</li>
-      <li>A tool call never loses its result.</li>
-      <li>The latest read of the files being worked on (the 3 most recently touched) stays verbatim — older stubs tell the model to re-read first.</li>
-      <li>A deterministic note lists files read and modified, commands run, and how many shortened outputs had errors.</li>
+    <h2><a class="sec-num" href="#caveats">&sect;03</a>Rough edges &amp; caveats</h2>
+    <ul class="caveats">
+      <li><strong>Early software.</strong> Tested on synthetic sessions and a handful of real Pi sessions with a local Qwen model. Expect edge cases.</li>
+      <li><strong>Heuristic token counts.</strong> Default counting is a single-pass estimate (~1.9% median per-request error once calibrated against a real server). Build with <code>--features hf</code> and pass <code>--tokenizer tokenizer.json</code> for exact counts or calibration.</li>
+      <li><strong>Hybrid &amp; recurrent models.</strong> On Qwen3-Next/Qwen4-style or Mamba hybrids, llama.cpp can only resume from context checkpoints, so any earlier edit recomputes almost the whole prompt. Use low <code>low_water</code> values (see <code>profiles/qwen4-unsloth.toml</code>) to compact rarely and deeply.</li>
+      <li><strong>Process spawn cost.</strong> In Pi, core compaction runs in ~5–15&nbsp;ms, plus process start-up (~7&nbsp;ms on Windows).</li>
+      <li><strong>Memory.</strong> Peak working set is roughly 3–4&times; the input size. Measured on Windows: a 500-step session (<code>1.96&nbsp;MB</code> JSON) peaked at <code>6.4&nbsp;MB</code> (3.2&times;), and a 2,000-step session (<code>7.87&nbsp;MB</code>) peaked at <code>31.0&nbsp;MB</code> (3.9&times;).</li>
     </ul>
-
-    <div class="callout reveal">
-      <strong>Modes.</strong> <code>budget</code>: minimal edits, oldest first.
-      <code>stable</code> (default): the compacted prefix is byte-identical
-      between calls, using a cutoff and a drop step that jump to low-water
-      marks so they hold for a while.
-    </div>
   </div>
 </section>
 
 <section id="pi">
   <div class="container">
-    <p class="kicker reveal">Integrations</p>
-    <h2 class="reveal">Drop-in for <span class="accent">Pi</span></h2>
-    <p class="lede reveal">
-      The <a href="https://github.com/blam23/minimini/tree/main/integrations/pi">Pi extension</a>
-      hooks Pi's per-request <code>context</code> event. Pi's saved session is
-      never changed — only what is sent to the model. Also works with
+    <h2><a class="sec-num" href="#pi">&sect;04</a>Pi extension</h2>
+    <p class="lede">
+      <a href="https://github.com/blam23/minimini/tree/main/integrations/pi"><code>integrations/pi/minimini.ts</code></a>
+      hooks Pi's per-request <code>context</code> event. The saved session file
+      is never changed—only what is sent to the model. Also works with
       <code>unsloth start pi</code>.
     </p>
-    <div class="term reveal">
-      <div class="term-bar"><i></i><i></i><i></i><span>~/.pi/agent/extensions/minimini.ts</span></div>
-      <pre><code><span class="cmd">export { default } from "/path/to/minimini/integrations/pi/minimini.ts";</span></code></pre>
+    <div class="codeblock">
+      <div class="codeblock-bar"><span>~/.pi/agent/extensions/minimini.ts</span><button class="copy-btn" type="button">copy</button></div>
+      <pre><code>export { default } from "/path/to/minimini/integrations/pi/minimini.ts";</code></pre>
     </div>
   </div>
 </section>
 
 <section id="references">
   <div class="container">
-    <p class="kicker reveal">References</p>
-    <h2 class="reveal">Standing on the <span class="accent">shoulders</span></h2>
-    <ul style="color:var(--fg-muted)">
-      <li>Lindenbauer et al., <a href="https://arxiv.org/abs/2508.21433">The Complexity Trap</a> (2025)</li>
-      <li>Yang et al., <a href="https://arxiv.org/abs/2405.15793">SWE-agent</a> (2024)</li>
+    <h2><a class="sec-num" href="#references">&sect;05</a>References</h2>
+    <ul class="refs">
+      <li>Lindenbauer et al., <a href="https://arxiv.org/abs/2508.21433">The Complexity Trap: Simple Observation Masking Is as Efficient as LLM Summarization for Agent Context Management</a> (2025)</li>
+      <li>Yang et al., <a href="https://arxiv.org/abs/2405.15793">SWE-agent: Agent-Computer Interfaces Enable Automated Software Engineering</a> (2024)</li>
       <li><a href="https://arxiv.org/abs/2509.23586">AgentDiet: trajectory reduction for coding agents</a> (2025)</li>
       <li><a href="https://arxiv.org/abs/2307.03172">Lost in the Middle</a> (2023)</li>
       <li>Factory.ai, <a href="https://factory.com/news/evaluating-compression">Evaluating context compression</a></li>
@@ -279,11 +221,12 @@
 
 <footer class="site">
   <div class="container">
-    <span>minimini — MIT License</span>
-    <span><a href="https://github.com/blam23/minimini">github.com/blam23/minimini</a></span>
+    <span>minimini &middot; MIT License</span>
+    <span class="colophon">plain HTML/CSS/JS &middot; no bundler &middot; no external fonts</span>
+    <a href="https://github.com/blam23/minimini">github.com/blam23/minimini</a>
   </div>
 </footer>
 
-<script src="js/site.js?v=3"></script>
+<script src="js/site.js?v=22" defer></script>
 </body>
 </html>

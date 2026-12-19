@@ -77,7 +77,8 @@ const BIN = pick("MINIMINI_BIN", "bin") ?? defaultBin();
 const CONFIG = pick("MINIMINI_CONFIG", "config");
 const TRIGGER = Number(pick("MINIMINI_TRIGGER", "trigger") ?? 0.6);
 const TARGET = Number(pick("MINIMINI_TARGET", "target") ?? 0.45);
-const TIMEOUT_MS = Number(pick("MINIMINI_TIMEOUT", "timeout") ?? 5000);
+const rawTimeout = Number(pick("MINIMINI_TIMEOUT", "timeout") ?? 5000);
+const TIMEOUT_MS = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 5000;
 const DEBUG = ["1", "true"].includes(String(pick("MINIMINI_DEBUG", "debug") ?? "").toLowerCase());
 /** Rough allowance for tool schemas, which are not part of the message list. */
 const TOOLS_ALLOWANCE = 2000;
@@ -98,18 +99,44 @@ function runCompactor(payload: string, args: string[], signal?: AbortSignal): Pr
 		const child = spawn(BIN, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 		const out: Buffer[] = [];
 		const err: Buffer[] = [];
-		const timer = setTimeout(() => child.kill(), TIMEOUT_MS);
-		const onAbort = () => child.kill();
-		signal?.addEventListener("abort", onAbort, { once: true });
-		child.stdout.on("data", (d: Buffer) => out.push(d));
-		child.stderr.on("data", (d: Buffer) => err.push(d));
-		child.on("error", (e) => {
+		const maxOut = Math.max(payload.length * 2, 1 << 20);
+		const maxErr = 1 << 20;
+		let outBytes = 0;
+		let errBytes = 0;
+		let settled = false;
+		const cleanup = () => {
 			clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
+		};
+		const fail = (e: Error) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			child.kill();
+			reject(e);
+		};
+		const timer = setTimeout(() => fail(new Error(`minimini timed out after ${TIMEOUT_MS}ms`)), TIMEOUT_MS);
+		const onAbort = () => fail(new Error("minimini aborted"));
+		signal?.addEventListener("abort", onAbort, { once: true });
+		child.stdout.on("data", (d: Buffer) => {
+			outBytes += d.length;
+			if (outBytes > maxOut) return fail(new Error("minimini stdout exceeded size limit"));
+			out.push(d);
+		});
+		child.stderr.on("data", (d: Buffer) => {
+			errBytes += d.length;
+			if (errBytes <= maxErr) err.push(d);
+		});
+		child.on("error", (e) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
 			reject(e);
 		});
 		child.on("close", (code) => {
-			clearTimeout(timer);
-			signal?.removeEventListener("abort", onAbort);
+			if (settled) return;
+			settled = true;
+			cleanup();
 			const stderr = Buffer.concat(err).toString("utf8").trim();
 			if (code !== 0) return reject(new Error(`minimini exited ${code}: ${stderr}`));
 			let report: Report | undefined;

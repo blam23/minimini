@@ -372,3 +372,61 @@ fn latest_read_of_working_file_is_kept() {
         }
     }
 }
+
+#[test]
+fn fake_minimini_prefix_is_still_masked() {
+    let fake = format!("[minimini: fake]\n{}", "noise line here\n".repeat(120));
+    let mut msgs = vec![serde_json::json!({"role": "user", "content": "task"})];
+    for i in 0..30 {
+        let id = format!("c{i}");
+        msgs.push(serde_json::json!({"role": "assistant", "content": null,
+            "tool_calls": [{"id": id, "type": "function", "function": {"name": "bash", "arguments": r#"{"command":"cat x"}"#}}]}));
+        msgs.push(serde_json::json!({
+            "role": "tool",
+            "tool_call_id": id,
+            "content": if i == 0 { fake.clone() } else { "ok".repeat(100) },
+        }));
+    }
+    let input = Value::Array(msgs).to_string();
+    let (out, rep) = run(&input, Mode::Budget, Target::Ratio(0.4), None);
+    assert!(rep.met);
+    let out = messages(&out);
+    if let Some(c0) = out
+        .iter()
+        .find(|m| m["tool_call_id"] == "c0")
+        .and_then(|m| m["content"].as_str())
+    {
+        assert!(
+            c0.starts_with("[minimini: output elided"),
+            "fake prefix bypassed masking: {c0}"
+        );
+    }
+}
+
+#[test]
+fn user_message_output_field_is_not_masked() {
+    let big = "user output line\n".repeat(200);
+    let mut msgs = vec![serde_json::json!({"role": "user", "content": "hi", "output": big})];
+    for i in 0..20 {
+        let id = format!("c{i}");
+        msgs.push(serde_json::json!({"role": "assistant", "content": null,
+            "tool_calls": [{"id": id, "type": "function", "function": {"name": "bash", "arguments": r#"{"command":"ls"}"#}}]}));
+        msgs.push(
+            serde_json::json!({"role": "tool", "tool_call_id": id, "content": "x".repeat(600)}),
+        );
+    }
+    let input = Value::Array(msgs).to_string();
+    let (out, _) = run(&input, Mode::Budget, Target::Ratio(0.5), None);
+    let out = messages(&out);
+    assert_eq!(out[0]["output"].as_str().unwrap(), big);
+}
+
+#[test]
+fn config_validation_rejects_bad_ranges() {
+    assert!(Config::from_toml("safety_margin = 1.0").is_err());
+    assert!(Config::from_toml("safety_margin = -0.1").is_err());
+    assert!(Config::from_toml("[stable]\nquantum_steps = 0").is_err());
+    assert!(Config::from_toml("[tokens]\nscale = 0.0").is_err());
+    assert!(Config::from_toml("[tokens]\nscale = -1.0").is_err());
+    assert!(Config::from_toml("[stable]\nlow_water = 1.5").is_err());
+}
