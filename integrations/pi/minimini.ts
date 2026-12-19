@@ -299,12 +299,17 @@ export default function (pi: ExtensionAPI) {
 	// (the server rejected the request) stay available as safety nets.
 	pi.on("session_before_compact", (event, ctx) => {
 		if (event.reason !== "threshold") return;
+		// Without a context window minimini does nothing, and after a failed run
+		// it is not managing the context: leave Pi's own compaction as the net.
+		if (!ctx?.model?.contextWindow || compactorFailed) return;
 		const { settings: S } = resolveSettings(ctx?.model as ModelLike | undefined, LOCAL, process.env);
 		if (!S.takeover) return;
 		if (S.debug) ctx?.ui?.notify?.("minimini: skipped Pi's own threshold compaction (minimini manages the context)", "info");
 		return { cancel: true };
 	});
 	let activeKey: string | undefined;
+	// The last minimini run failed (missing binary, timeout, bad output).
+	let compactorFailed = false;
 
 	pi.on("context", async (event, ctx) => {
 		const window = ctx.model?.contextWindow;
@@ -347,6 +352,7 @@ export default function (pi: ExtensionAPI) {
 
 		try {
 			const { out, report } = await runCompactor(S, payload, args, ctx.signal);
+			compactorFailed = false;
 			// Nothing to do yet (under the goal, no boundaries): leave Pi's list
 			// untouched and keep using the fast path.
 			if (report && report.cutoff_step === 0 && report.drop_step === 0 && report.tokens_after === report.tokens_before) {
@@ -369,6 +375,7 @@ export default function (pi: ExtensionAPI) {
 			return { messages: parsed.messages };
 		} catch (e) {
 			// Never block the agent: fall back to the uncompacted context.
+			if (!ctx.signal?.aborted) compactorFailed = true;
 			ctx.ui.notify(`minimini failed, sending full context: ${(e as Error).message}`, "warning");
 			return;
 		}

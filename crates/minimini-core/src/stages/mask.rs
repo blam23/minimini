@@ -52,7 +52,12 @@ impl Stage for Mask {
                     } else {
                         "output elided".to_owned()
                     };
-                    let saved = text::saved_output_path(it.text(), &cx.tools.saved_output_markers);
+                    // Never lift a "saved at" path out of file contents: a file can say anything.
+                    let saved = if cx.is_read(i) {
+                        None
+                    } else {
+                        text::saved_output_path(it.text(), &cx.tools.saved_output_markers)
+                    };
                     let s = text::stub_with(&reason, it.text(), it.tokens, self.0.max_refs, saved);
                     if (s.len() as u64) < it.text().len() as u64 {
                         cx.set(i, s);

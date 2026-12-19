@@ -199,15 +199,26 @@ export function visibleChars(messages: MsgLike[]): number {
 	return n;
 }
 
-/** Stable key for "the same conversation" across turns. */
+/**
+ * Stable key for "the same conversation" across turns: the first two
+ * messages plus the first assistant reply (which differs between chats that
+ * start with the same opener). Two chats can still collide only if all of
+ * those are identical; the engine validates boundaries, so that costs a
+ * moved cache prefix, never a wrong history.
+ */
 export function conversationKey(messages: MsgLike[]): string {
-	const head = messages
-		.slice(0, 2)
-		.map((m) => `${m.getRole()}:${m.getText().slice(0, 200)}`)
-		.join("|");
-	let h = 5381;
-	for (let i = 0; i < head.length; i++) h = ((h << 5) + h + head.charCodeAt(i)) | 0;
-	return String(h >>> 0);
+	const first = messages.find((m) => m.getRole() === "assistant");
+	const parts = [...messages.slice(0, 2), ...(first ? [first] : [])];
+	const head = parts.map((m) => `${m.getRole()}:${m.getText().slice(0, 200)}:${JSON.stringify(m.getToolCallRequests().map((c) => [c.name, c.arguments]).slice(0, 3)).slice(0, 200)}`).join("|");
+	// FNV-1a over UTF-16 units, 64 bits via two lanes.
+	let h1 = 0x811c9dc5;
+	let h2 = 0x01000193;
+	for (let i = 0; i < head.length; i++) {
+		const c = head.charCodeAt(i);
+		h1 = Math.imul(h1 ^ c, 0x01000193);
+		h2 = Math.imul(h2 + c, 0x85ebca6b) ^ (h2 >>> 13);
+	}
+	return `${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}`;
 }
 
 export interface Report {

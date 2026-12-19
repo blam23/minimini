@@ -1,21 +1,37 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Report } from "./core";
 
 declare const __dirname: string | undefined;
 
+/**
+ * Directories searched for the repo's build and profiles. Only the plugin's
+ * own location: never the process working directory, which an untrusted
+ * folder could control (a planted `target/release/minimini` would be run on
+ * every chat).
+ */
+function repoRoots(): string[] {
+	const roots: string[] = [];
+	if (typeof __dirname === "string") roots.push(join(dirname(__dirname), "..", ".."));
+	// `lms dev` runs from the plugin folder; accept the working directory only
+	// when it is that folder (it holds this plugin's package.json).
+	try {
+		const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { name?: string };
+		if (pkg.name === "minimini-lmstudio") roots.push(join(process.cwd(), "..", ".."));
+	} catch {
+		// not the plugin folder
+	}
+	return roots;
+}
+
 export function resolveBin(configured: string): string {
 	if (configured) return configured;
 	if (process.env.MINIMINI_BIN) return process.env.MINIMINI_BIN;
 	const exe = process.platform === "win32" ? "minimini.exe" : "minimini";
-	// `lms dev` runs the plugin from integrations/lmstudio inside the repo.
-	const roots = [process.cwd(), typeof __dirname === "string" ? dirname(__dirname) : ""].filter(Boolean);
-	for (const r of roots) {
-		for (const up of ["..\\..", "../.."]) {
-			const p = join(r, up, "target", "release", exe);
-			if (existsSync(p)) return p;
-		}
+	for (const r of repoRoots()) {
+		const p = join(r, "target", "release", exe);
+		if (existsSync(p)) return p;
 	}
 	return "minimini";
 }
@@ -26,12 +42,9 @@ export function resolveBin(configured: string): string {
  */
 export function resolveProfile(configured: string): string {
 	if (configured) return configured;
-	const roots = [process.cwd(), typeof __dirname === "string" ? dirname(__dirname) : ""].filter(Boolean);
-	for (const r of roots) {
-		for (const up of ["..\\..", "../.."]) {
-			const p = join(r, up, "profiles", "lmstudio-chat.toml");
-			if (existsSync(p)) return p;
-		}
+	for (const r of repoRoots()) {
+		const p = join(r, "profiles", "lmstudio-chat.toml");
+		if (existsSync(p)) return p;
 	}
 	return "";
 }

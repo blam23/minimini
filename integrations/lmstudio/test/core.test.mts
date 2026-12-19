@@ -214,3 +214,11 @@ function compactViaBinary(msgs: FakeMsg[], target: number, config?: string) {
 	assert.ok(better > 0, "expected targets where the default drops replies and the chat profile does not");
 	console.log(`ok  chat profile never drops more than the default; it avoided drops at ${better} of 33 targets`);
 }
+
+// conversationKey: chats with the same opener but different first replies get different keys.
+{
+	const opener = (reply: string) => [new FakeMsg("user", "hi"), new FakeMsg("assistant", reply), new FakeMsg("user", "more")];
+	assert.notEqual(conversationKey(opener("hello there")), conversationKey(opener("what can I do for you")));
+	assert.equal(conversationKey(opener("same")), conversationKey(opener("same")));
+	console.log("ok  conversation key tells apart chats that start alike");
+}

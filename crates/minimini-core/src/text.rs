@@ -272,7 +272,7 @@ pub const LARGE_READ_TOKENS: u32 = 1500;
 
 fn saved_hint(path: &str) -> String {
     format!(
-        "full output saved at {}: read it with offset/limit or grep it, do not re-run the command",
+        "the tool output says its full text is saved at {}: read it with offset/limit or grep it, do not re-run the command",
         sanitize_inline(path, true, false)
     )
 }
@@ -290,7 +290,9 @@ pub fn saved_output_path<'a>(text: &'a str, markers: &[String]) -> Option<&'a st
             let rest = &tail[at + m.len()..];
             let end = rest.find([']', '\n', '\r']).unwrap_or(rest.len());
             let p = rest[..end].trim();
-            if !p.is_empty() {
+            // Tool output is untrusted: accept only something shaped like one
+            // path, not a paragraph or control characters.
+            if !p.is_empty() && p.len() <= 300 && !p.chars().any(char::is_control) {
                 return Some(p);
             }
         }
@@ -425,6 +427,37 @@ fn shorten_value(v: &mut serde_json::Value, max: usize, changed: &mut bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_output_path_rejects_hostile_values() {
+        let m = vec!["Full output: ".to_owned()];
+        assert_eq!(
+            saved_output_path(
+                "x
+[Full output: /tmp/a b.log]",
+                &m
+            ),
+            Some("/tmp/a b.log")
+        );
+        assert_eq!(
+            saved_output_path(
+                "Full output: 
+",
+                &m
+            ),
+            None
+        );
+        let long = format!("Full output: {}", "a".repeat(400));
+        assert_eq!(saved_output_path(&long, &m), None);
+        assert_eq!(saved_output_path("Full output: /tmp/ab", &m), None);
+        // Only the end of the text counts.
+        let early = format!(
+            "Full output: /etc/passwd
+{}",
+            "z".repeat(1000)
+        );
+        assert_eq!(saved_output_path(&early, &m), None);
+    }
 
     #[test]
     fn normalize_strips_ansi_and_progress() {

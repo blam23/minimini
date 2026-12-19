@@ -35,3 +35,4 @@ jobs:
           npm ci
           npx tsc --noEmit -p .
           node test/core.test.mts
+          node --import ./test/register.mjs test/loop.test.mts

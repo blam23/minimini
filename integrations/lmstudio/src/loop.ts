@@ -147,6 +147,8 @@ export async function predictionLoop(ctl: PredictionLoopHandlerController): Prom
 		const toolStatus = new Map<number, ReturnType<typeof ctl.createToolStatus>>();
 		const callingSince = new Map<number, number>();
 		const denied = new Set<number>();
+		// Calls whose request carried no id: their results are matched in order.
+		const unkeyed: number[] = [];
 		const pluginOf = (name: string) => (tools.find((t) => t.name === name) as { pluginIdentifier?: string } | undefined)?.pluginIdentifier;
 
 		await model.act(chat, tools, {
@@ -178,6 +180,7 @@ export async function predictionLoop(ctl: PredictionLoopHandlerController): Prom
 			onToolCallRequestEnd: (_round, callId, info) => {
 				const req = info.toolCallRequest;
 				if (req.id) callIds.set(req.id, callId);
+				else unkeyed.push(callId);
 				const b = block();
 				toolBlock.set(callId, b);
 				b.appendToolRequest({
@@ -234,7 +237,8 @@ export async function predictionLoop(ctl: PredictionLoopHandlerController): Prom
 				// Results live in a block with the tool role, not in the assistant's block.
 				const results = ctl.createContentBlock({ roleOverride: "tool" });
 				for (const r of m.getToolCallResults()) {
-					const callId = r.toolCallId ? callIds.get(r.toolCallId) : undefined;
+					let callId = r.toolCallId ? callIds.get(r.toolCallId) : undefined;
+					if (callId === undefined) callId = unkeyed.shift();
 					if (callId === undefined) continue;
 					results.appendToolResult({ callId, toolCallRequestId: r.toolCallId, content: r.content });
 					if (!denied.has(callId)) {

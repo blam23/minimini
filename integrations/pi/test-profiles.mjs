@@ -134,7 +134,7 @@ const { default: ext, resolveSettings } = await import("./minimini.ts");
 	ext({ on: (ev, h) => ((handlers[ev] ??= []).push(h), () => {}) });
 	assert.ok(handlers.session_before_compact?.length, "extension must listen to session_before_compact");
 	const notes = [];
-	const ctx = (model) => ({ model, ui: { notify: (m) => notes.push(m) } });
+	const ctx = (model) => ({ model: model && { contextWindow: 32768, ...model }, ui: { notify: (m) => notes.push(m) } });
 	const fire = (reason, model) => handlers.session_before_compact[0]({ type: "session_before_compact", reason }, ctx(model));
 	const gemma = { provider: "llama.cpp", id: "gemma-4-12b-qat" };
 
@@ -142,7 +142,25 @@ const { default: ext, resolveSettings } = await import("./minimini.ts");
 	assert.ok(notes.some((n) => n.includes("skipped Pi's own threshold compaction")), "debug notice");
 	assert.equal(fire("manual", gemma), undefined, "manual /compact is left alone");
 	assert.equal(fire("overflow", gemma), undefined, "overflow recovery is left alone");
-	assert.deepEqual(fire("threshold", undefined), { cancel: true }, "no model known: still managed by the top-level setting");
+	assert.equal(fire("threshold", undefined), undefined, "no model/window: minimini is not active, Pi keeps its compaction");
+	assert.equal(fire("threshold", { ...gemma, contextWindow: 0 }), undefined, "no context window: Pi keeps its compaction");
+
+	// After a failed run (missing binary) Pi's own compaction is the safety net.
+	{
+		const h = {};
+		ext({ on: (ev, f) => ((h[ev] ??= []).push(f), () => {}) });
+		const c = { model: { ...gemma, contextWindow: 32768 }, getContextUsage: () => ({ tokens: 0 }), getSystemPrompt: () => "", ui: { notify: () => {} }, signal: undefined };
+		const bigText = "x".repeat(32768 * 3);
+		const prev = process.env.MINIMINI_BIN;
+		process.env.MINIMINI_BIN = join(tmpdir(), "no-such-minimini-binary");
+		try {
+			await h.context[0]({ messages: [{ role: "user", content: bigText }] }, c);
+		} finally {
+			if (prev === undefined) delete process.env.MINIMINI_BIN;
+			else process.env.MINIMINI_BIN = prev;
+		}
+		assert.equal(h.session_before_compact[0]({ reason: "threshold" }, c), undefined, "failed minimini: threshold compaction is not cancelled");
+	}
 
 	// A profile can opt out, and the environment can override.
 	const { resolveSettings: rs } = await import("./minimini.ts");

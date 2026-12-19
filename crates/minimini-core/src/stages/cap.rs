@@ -41,7 +41,11 @@ impl Stage for Cap {
             // Byte budget proportional to the token budget for this text.
             let bpt = it.text().len() as f64 / it.tokens.max(1) as f64;
             let max_bytes = (c.max_tokens as f64 * bpt) as usize;
-            let saved = text::saved_output_path(it.text(), &cx.tools.saved_output_markers);
+            let saved = if cx.is_read(i) {
+                None
+            } else {
+                text::saved_output_path(it.text(), &cx.tools.saved_output_markers)
+            };
             if let Some(mut s) = text::head_tail(
                 it.text(),
                 c.head_lines,
