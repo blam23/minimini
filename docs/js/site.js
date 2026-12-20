@@ -326,7 +326,11 @@ if (tabsEl && rowsEl) {
 
     rowsEl.classList.toggle("active", current > 0);
     Array.from(tabsEl.children).forEach((btn, i) => {
-      btn.setAttribute("aria-selected", i === current ? "true" : "false");
+      const selected = i === current;
+      btn.setAttribute("aria-selected", selected ? "true" : "false");
+      if (selected && animate && tabsEl.scrollWidth > tabsEl.clientWidth) {
+        btn.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest", inline: "center" });
+      }
     });
 
     descEl.textContent =
@@ -410,9 +414,14 @@ if (tabsEl && rowsEl) {
   });
 
   function lockHeight() {
+    const summaryEl = descEl.parentElement;
+    if (window.matchMedia("(max-width: 600px)").matches) {
+      rowsEl.style.minHeight = "";
+      summaryEl.style.minHeight = "";
+      return;
+    }
     const saved = current;
     const prevRowsMin = rowsEl.style.minHeight;
-    const summaryEl = descEl.parentElement;
     const prevSumMin = summaryEl.style.minHeight;
     rowsEl.style.minHeight = "";
     summaryEl.style.minHeight = "";

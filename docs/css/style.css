@@ -327,9 +327,11 @@ section:last-of-type { border-bottom: none; }
 .demo-popup {
   position: relative;
   display: inline-flex;
+  flex-wrap: wrap;
   align-self: flex-start;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.2rem 0.4rem;
+  max-width: 100%;
   padding: 0.24rem 0.6rem;
   border-radius: 4px;
   font-family: var(--mono);
@@ -655,8 +657,75 @@ footer.site .container {
 }
 
 @media (max-width: 600px) {
-  .demo-row { grid-template-columns: 1fr auto; }
-  .demo-role { grid-column: 1 / -1; }
+  .container { padding: 0 1rem; }
+
+  header.site .container {
+    height: auto;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.45rem;
+    padding-top: 0.65rem;
+    padding-bottom: 0.65rem;
+  }
+  nav.site {
+    gap: 0.35rem 0.9rem;
+    width: 100%;
+  }
+  nav.site a { font-size: 0.78rem; }
+
+  .hero { padding: 2.25rem 0 2rem; }
+  section { padding: 2rem 0; }
+
+  .codeblock-bar {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  .codeblock pre {
+    padding: 0.75rem 0.85rem;
+    font-size: 0.74rem;
+  }
+
+  .demo-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .demo-tabs::-webkit-scrollbar { display: none; }
+  .demo-tab {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 0.55rem 0.7rem;
+  }
+
+  .demo-summary {
+    padding: 0.6rem 0.75rem 0.5rem;
+    font-size: 0.78rem;
+  }
+
+  .demo-row {
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+      "role tok"
+      "cell cell";
+    gap: 0.25rem 0.6rem;
+    padding: 0.55rem 0.75rem;
+  }
+  .demo-role { grid-area: role; font-size: 0.7rem; }
+  .demo-row-tok { grid-area: tok; font-size: 0.7rem; }
+  .demo-cell { grid-area: cell; gap: 0.25rem; }
+  .demo-body { font-size: 0.71rem; line-height: 1.45; }
+  .demo-popup { font-size: 0.68rem; padding: 0.2rem 0.5rem; }
+
+  .demo-foot {
+    padding: 0.55rem 0.75rem;
+    gap: 0.5rem;
+  }
+  .demo-btn {
+    padding: 0.38rem 0.75rem;
+    font-size: 0.74rem;
+  }
+
   .stages { font-size: 0.84rem; }
   .stages th:nth-child(3), .stages td:nth-child(3) { display: none; }
 }
