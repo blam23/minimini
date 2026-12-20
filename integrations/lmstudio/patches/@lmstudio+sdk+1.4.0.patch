@@ -1,0 +1,33 @@
+--- a/node_modules/@lmstudio/sdk/dist/index.cjs
++++ b/node_modules/@lmstudio/sdk/dist/index.cjs
+@@ -1,6 +1,6 @@
+ 'use strict';
+ 
+-var zod = require('zod');
++var zod = require('zod/v3');
+ var process$1 = require('process');
+ var chalk = require('chalk');
+ var lmsIsomorphic = require('@lmstudio/lms-isomorphic');
+--- a/node_modules/@lmstudio/sdk/dist/index.d.ts
++++ b/node_modules/@lmstudio/sdk/dist/index.d.ts
+@@ -1,8 +1,8 @@
+ import { Patch } from '@lmstudio/immer-with-plugins';
+-import { z } from 'zod';
+-import { ZodError } from 'zod';
+-import { ZodSchema } from 'zod';
+-import { ZodType } from 'zod';
++import { z } from 'zod/v3';
++import { ZodError } from 'zod/v3';
++import { ZodSchema } from 'zod/v3';
++import { ZodType } from 'zod/v3';
+ 
+ /**
+  * Represents the result of running `llm.act`. Currently only contains minimum amount of
+--- a/node_modules/@lmstudio/sdk/dist/index.mjs
++++ b/node_modules/@lmstudio/sdk/dist/index.mjs
+@@ -1,4 +1,4 @@
+-import { z } from 'zod';
++import { z } from 'zod/v3';
+ import process$1 from 'process';
+ import chalk from 'chalk';
+ import { terminalSize, WebSocket, readFileAsBase64, generateRandomBase64 } from '@lmstudio/lms-isomorphic';

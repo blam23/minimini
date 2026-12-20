@@ -7,11 +7,15 @@
     "dev": "lms dev",
     "install-plugin": "lms dev --install",
     "typecheck": "tsc --noEmit -p .",
-    "test": "node test/core.test.mts && node --import ./test/register.mjs test/loop.test.mts"
+    "test": "node test/core.test.mts && node --import ./test/register.mjs test/loop.test.mts",
+    "postinstall": "node patches/apply.mjs"
   },
   "license": "MIT",
   "dependencies": {
     "@lmstudio/sdk": "1.4.0"
+  },
+  "overrides": {
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/node": "^20.14.8",

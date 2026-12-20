@@ -63,6 +63,18 @@ removing old reasoning is not enough. Settings:
 enable switch, profile, binary path, trigger and target percent of the
 context window, a fallback window size, and a status line toggle.
 
+## Dependency patch
+
+`package.json` overrides `zod` to `^4.6.6` to resolve Dependabot alert #1
+(`GHSA-mrhx-c7xc-m3w5` / `CVE-2023-54404`). Because `@lmstudio/sdk` still
+requires Zod 3 APIs (including `2.1.0`), `postinstall` runs
+`patches/apply.mjs` to apply `patches/@lmstudio+sdk+1.4.0.patch`, which
+redirects the SDK's `zod` imports in `dist/index.{cjs,d.ts,mjs}` to `zod/v3`.
+
+This patch, `patches/apply.mjs`, `postinstall`, and `overrides.zod` can all be
+removed once `@lmstudio/sdk` supports Zod `>= 4.6.6` natively (or imports from
+`zod/v3` itself).
+
 ## Tests
 
 ```sh
