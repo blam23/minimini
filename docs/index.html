@@ -31,13 +31,14 @@
 <section class="hero">
   <div class="container">
     <p class="eyebrow">v0.1 &middot; MIT &middot; Rust CLI</p>
-    <h1>Fast, LLM-free context compaction.</h1>
+    <h1>Fast, LLM-free context compaction</h1>
     <p class="lede">
-      Deterministic rules shrink agent conversation histories to a token
-      target in milliseconds, with no model calls—so your GPU stays with the
-      local model. Supports OpenAI-compatible chat (llama.cpp, Ollama, LM
-      Studio, vLLM) and Pi <code>AgentMessage[]</code>. Unedited messages pass
-      through byte-for-byte.
+      Deterministic rules shrink agent conversation histories down to a token
+      target in milliseconds without making any extra model calls, so your GPU
+      stays free for the local model. It handles OpenAI-compatible chat
+      (llama.cpp, Ollama, LM Studio, vLLM) as well as Pi
+      <code>AgentMessage[]</code>, and any unedited messages pass through
+      byte-for-byte.
     </p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/blam23/minimini">View source</a>
@@ -87,15 +88,16 @@
   <div class="container">
     <h2><a class="sec-num" href="#demo">&sect;01</a>What compaction looks like</h2>
     <p class="lede">
-      Simplified walkthrough showing one edit per stage. Unedited messages stay
-      verbatim; user and system messages are never touched.
+      This is a simplified walkthrough showing one edit per stage, where
+      unedited messages stay verbatim and user or system messages are never
+      touched.
     </p>
 
     <div class="demo" id="demo-box">
       <div class="demo-tabs" role="tablist" aria-label="Compaction stages" id="demoTabs"></div>
 
       <div class="demo-summary">
-        <span id="demoDesc">Uncompacted session — use tabs, buttons, or arrow keys to step through.</span>
+        <span id="demoDesc">Uncompacted session: use tabs, buttons, or arrow keys to step through.</span>
         <span class="demo-tok" id="demoTok">14,180 tok</span>
       </div>
 
@@ -119,7 +121,7 @@
 <section id="pipeline">
   <div class="container">
     <h2><a class="sec-num" href="#pipeline">&sect;02</a>Pipeline</h2>
-    <p class="lede">Ordered least lossy first. Each stage stops as soon as the token goal is met.</p>
+    <p class="lede">Stages run from least lossy to most lossy and stop as soon as the token goal is met.</p>
 
     <table class="stages">
       <thead>
@@ -164,11 +166,11 @@
     </table>
 
     <div class="callout">
-      <strong>Modes.</strong>
-      <code>budget</code> makes the minimum oldest-first edits to hit the target.
-      <code>stable</code> (default) holds a masking cutoff and a drop step, and
-      only moves them to low-water marks when they no longer fit—keeping the
-      compacted prefix byte-identical for llama.cpp prefix caches.
+      <strong>Modes:</strong>
+      <code>budget</code> makes the minimum oldest-first edits needed to hit the
+      target, while <code>stable</code> (the default) holds a masking cutoff and
+      a drop step and only moves them to low-water marks when they no longer fit
+      so the compacted prefix stays byte-identical for llama.cpp prefix caches.
     </div>
   </div>
 </section>
@@ -177,11 +179,11 @@
   <div class="container">
     <h2><a class="sec-num" href="#caveats">&sect;03</a>Rough edges &amp; caveats</h2>
     <ul class="caveats">
-      <li><strong>Early software.</strong> Tested on synthetic sessions and a handful of real Pi sessions with a local Qwen model. Expect edge cases.</li>
-      <li><strong>Heuristic token counts.</strong> Default counting is a single-pass estimate (~1.9% median per-request error once calibrated against a real server). Build with <code>--features hf</code> and pass <code>--tokenizer tokenizer.json</code> for exact counts or calibration.</li>
-      <li><strong>Hybrid &amp; recurrent models.</strong> On Qwen3-Next/Qwen4-style or Mamba hybrids, llama.cpp can only resume from context checkpoints, so any earlier edit recomputes almost the whole prompt. Use low <code>low_water</code> values (see <code>profiles/qwen4-unsloth.toml</code>) to compact rarely and deeply.</li>
-      <li><strong>Process spawn cost.</strong> In Pi, core compaction runs in ~5–15&nbsp;ms, plus process start-up (~7&nbsp;ms on Windows).</li>
-      <li><strong>Memory.</strong> Peak working set is roughly 3–4&times; the input size. Measured on Windows: a 500-step session (<code>1.96&nbsp;MB</code> JSON) peaked at <code>6.4&nbsp;MB</code> (3.2&times;), and a 2,000-step session (<code>7.87&nbsp;MB</code>) peaked at <code>31.0&nbsp;MB</code> (3.9&times;).</li>
+      <li>Early software: tested on synthetic sessions and a handful of real Pi sessions with a local Qwen model, so expect edge cases.</li>
+      <li>Heuristic token counts: default counting is a single-pass estimate (~1.9% median per-request error once calibrated against a real server), and you can build with <code>--features hf</code> and pass <code>--tokenizer tokenizer.json</code> for exact counts or calibration.</li>
+      <li>Hybrid and recurrent models: on Qwen3-Next/Qwen4-style or Mamba hybrids, llama.cpp can only resume from context checkpoints, meaning any earlier edit recomputes almost the whole prompt, so use low <code>low_water</code> values (see <code>profiles/qwen4-unsloth.toml</code>) to compact rarely and deeply.</li>
+      <li>Process spawn cost: in Pi, core compaction runs in ~5–15&nbsp;ms, plus process start-up (~7&nbsp;ms on Windows).</li>
+      <li>Memory: peak working set is roughly 3–4&times; the input size (measured on Windows, a 500-step <code>1.96&nbsp;MB</code> session peaked at <code>6.4&nbsp;MB</code> and a 2,000-step <code>7.87&nbsp;MB</code> session peaked at <code>31.0&nbsp;MB</code>).</li>
     </ul>
   </div>
 </section>
@@ -191,9 +193,9 @@
     <h2><a class="sec-num" href="#pi">&sect;04</a>Pi extension</h2>
     <p class="lede">
       <a href="https://github.com/blam23/minimini/tree/main/integrations/pi"><code>integrations/pi/minimini.ts</code></a>
-      hooks Pi's per-request <code>context</code> event. The saved session file
-      is never changed—only what is sent to the model. Also works with
-      <code>unsloth start pi</code>.
+      hooks Pi's per-request <code>context</code> event so the saved session
+      file is never changed (only what gets sent to the model), and it also
+      works with <code>unsloth start pi</code>.
     </p>
     <div class="codeblock">
       <div class="codeblock-bar"><span>~/.pi/agent/extensions/minimini.ts</span><button class="copy-btn" type="button">copy</button></div>
