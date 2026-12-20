@@ -1,9 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark-path.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/wordmark-light-path.svg">
-    <img alt="minimini: fast, LLM-free context compaction" src="assets/wordmark-light-path.svg" width="380">
-  </picture>
+  <img alt="minimini: fast, LLM-free context compaction" src="assets/wordmark-dark-path.svg#gh-dark-mode-only" width="380">
+  <img alt="minimini: fast, LLM-free context compaction" src="assets/wordmark-light-path.svg#gh-light-mode-only" width="380">
 </p>
 
 # minimini
