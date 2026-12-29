@@ -5,6 +5,9 @@
 
 # minimini
 
+[![crates.io](https://img.shields.io/crates/v/minimini-core?label=minimini-core)](https://crates.io/crates/minimini-core)
+[![GitHub release](https://img.shields.io/github/v/release/blam23/minimini)](https://github.com/blam23/minimini/releases/latest)
+
 Fast, LLM-free compaction of agent conversation histories, aimed at local
 LLMs. It is meant to be called by agent harnesses: give it a message list
 and a token target, and it returns the same format, shrunk to fit.
@@ -21,10 +24,28 @@ and a token target, and it returns the same format, shrunk to fit.
 > Qwen4 and Gemma 4 models. The LM Studio plugin is experimental. Expect
 > rough edges.
 
+## Install
+
+**Binaries:** [GitHub Releases](https://github.com/blam23/minimini/releases/latest)
+has archives for Windows x64 (`.zip`), and Linux x64 and arm64 (glibc 2.35 or
+later) and macOS Apple Silicon and Intel (`.tar.gz`). Each holds the `minimini`
+binary, built with `--features hf`, and the profiles. Check a download against
+`SHA256SUMS`, or with `gh attestation verify <file> --repo blam23/minimini`.
+
+**Library:** [`minimini-core` on crates.io](https://crates.io/crates/minimini-core).
+
+```sh
+cargo add minimini-core
+```
+
+The Pi extension and LM Studio plugin live in this repository. To run them with
+a downloaded binary, set `MINIMINI_BIN` to its path.
+
+**From source:** `cargo build --release` puts the binary in `target/release/`.
+
 ## Usage
 
 ```sh
-cargo build --release
 minimini compact --target 24000 < request.json > compacted.json
 minimini compact --ratio 0.4 --mode budget -i session.jsonl -o out.jsonl --report -
 minimini count -i request.json          # token estimates by kind
@@ -236,6 +257,20 @@ Measured on synthetic sessions:
 - `profiles/`: TOML presets.
 - `assets/`: logo. `*-path.svg` are the same logos with the text converted to outlines, so they do not depend on an installed font; the README and the site use those. The font-based `logo.svg`, `mark.svg` and `wordmark-*.svg` come from `python assets/make_logo.py`.
 - `docs/`: the GitHub Pages site; deployed by `.github/workflows/pages.yml`.
+
+## Releases
+
+One version, one `vX.Y.Z` tag, one release: the binaries on GitHub and
+`minimini-core` on crates.io.
+
+1. Note changes under `## Unreleased` in [`CHANGELOG.md`](CHANGELOG.md).
+2. `node scripts/bump-version.mjs X.Y.Z`, then commit and merge to `main`.
+3. Tag that commit on `main` and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+[`release.yml`](.github/workflows/release.yml) checks the tag, builds every
+platform, creates the GitHub Release with the changelog section as its notes,
+and publishes the crate. To finish a failed publish, re-run the failed jobs.
+A manual run of the workflow publishes nothing unless `publish` says otherwise.
 
 To add a stage, implement `stages::Stage` and register it in
 `stages::build` and `config::StageConfig`.

@@ -21,6 +21,7 @@
       <a href="#pipeline">Pipeline</a>
       <a href="#caveats">Caveats</a>
       <a href="#pi">Pi</a>
+      <a href="https://crates.io/crates/minimini-core">Crate</a>
       <a href="https://github.com/blam23/minimini">GitHub</a>
     </nav>
   </div>
@@ -42,12 +43,14 @@
     </p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/blam23/minimini">View source</a>
+      <a class="btn secondary" href="https://github.com/blam23/minimini/releases/latest">Download</a>
+      <a class="btn secondary" href="https://crates.io/crates/minimini-core">minimini-core on crates.io</a>
       <a class="btn secondary" href="#demo">Step through example</a>
     </div>
 
     <div class="codeblock">
       <div class="codeblock-bar"><span>shell</span><button class="copy-btn" type="button">copy</button></div>
-      <pre><code><span class="prompt">$</span> cargo build --release
+      <pre><code><span class="prompt">$</span> cargo build --release                  <span class="cmt"># or download a release binary</span>
 <span class="prompt">$</span> minimini compact <span class="flag">--target</span> 24000 &lt; request.json &gt; compacted.json
 <span class="prompt">$</span> minimini compact <span class="flag">--ratio</span> 0.4 <span class="flag">--mode</span> budget <span class="flag">-i</span> session.jsonl <span class="flag">-o</span> out.jsonl <span class="flag">--report</span> -
 <span class="prompt">$</span> minimini count <span class="flag">-i</span> request.json          <span class="cmt"># token estimates by kind</span>
@@ -225,6 +228,7 @@
   <div class="container">
     <span>minimini &middot; MIT License</span>
     <span class="colophon">plain HTML/CSS/JS &middot; no bundler &middot; no external fonts</span>
+    <a href="https://crates.io/crates/minimini-core">crates.io/crates/minimini-core</a>
     <a href="https://github.com/blam23/minimini">github.com/blam23/minimini</a>
   </div>
 </footer>

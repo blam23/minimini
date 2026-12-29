@@ -12,6 +12,9 @@ and it returns the same format shrunk to fit.
 - **Cache-aware.** The default `stable` mode keeps the compacted prefix
   identical between calls so prefix caches (e.g. llama.cpp) stay warm.
 
+Command-line binaries are on
+[GitHub Releases](https://github.com/blam23/minimini/releases).
+
 ## Example
 
 ```rust,no_run
