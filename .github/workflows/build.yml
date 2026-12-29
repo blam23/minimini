@@ -1,0 +1,82 @@
+name: build
+
+# Everything that produces a shippable file, used by CI (ci.yml) and releases (release.yml),
+# so a pull request builds, checks and packages exactly what a release would.
+# Each platform uploads one artifact, release-<platform>, holding its CLI archive.
+on:
+  workflow_call:
+    inputs:
+      retention-days:
+        description: How long to keep the uploaded archives.
+        type: number
+        default: 7
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      # Every platform reports its own result: one failure must not hide another's.
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64, ext: .exe }
+          # Pinned, not ubuntu-latest: the image sets the oldest glibc (2.35) the binary runs on.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x64, ext: "" }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64, ext: "" }
+          - { os: macos-15, target: aarch64-apple-darwin, name: macos-arm64, ext: "" }
+          # Cross-compiled on Apple Silicon; its tests run under Rosetta.
+          - { os: macos-15, target: x86_64-apple-darwin, name: macos-x64, ext: "" }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      EXT: ${{ matrix.ext }}
+      PLATFORM: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Add the Rust target
+        run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.target }}
+          # Tag runs restore the cache but never save one.
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+      # Release binaries include `hf`, so --tokenizer and calibrate work without a rebuild.
+      - name: Test
+        shell: bash
+        run: cargo test --workspace --features minimini-cli/hf --locked --target "$TARGET"
+      - name: Release build
+        shell: bash
+        run: cargo build --release -p minimini-cli --features hf --locked --target "$TARGET"
+      - name: Smoke test
+        shell: bash
+        run: |
+          bin="target/$TARGET/release/minimini$EXT"
+          "$bin" --version
+          "$bin" synth --steps 50 > "$RUNNER_TEMP/smoke.json"
+          "$bin" compact --ratio 0.5 -i "$RUNNER_TEMP/smoke.json" -o "$RUNNER_TEMP/smoke.out.json" --report -
+
+      - name: Package
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          name="minimini-$version-$PLATFORM"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/minimini$EXT" README.md CHANGELOG.md LICENSE "dist/$name/"
+          cp -r profiles "dist/$name/"
+          cd dist
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z a -bd "$name.zip" "$name" > /dev/null; else tar -czf "$name.tar.gz" "$name"; fi
+          rm -rf "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.name }}
+          path: dist/*
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: error
