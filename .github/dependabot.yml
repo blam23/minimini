@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: npm
+    directory: /integrations/lmstudio
+    schedule:
+      interval: weekly
+    ignore:
+      # Keep Node types aligned with the Node 24 runtime in CI.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # An SDK update needs to refresh or remove the version-specific Zod patch.
+      - dependency-name: "@lmstudio/sdk"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
