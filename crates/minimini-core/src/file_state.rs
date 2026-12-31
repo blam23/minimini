@@ -82,11 +82,27 @@ fn read_failed(out: &str) -> bool {
 }
 
 fn write_failed(out: &str) -> bool {
-    let first = out.trim().lines().next().unwrap_or("").to_ascii_lowercase();
-    ["error", "fail", "not found", "no match", "not applied"]
-        .iter()
-        .any(|w| first.contains(w))
-        || text::first_error_line(out).is_some()
+    out.trim().lines().enumerate().any(|(index, line)| {
+        let line = line.trim();
+        let lower = line.to_ascii_lowercase();
+        let head = lower
+            .split(|c: char| c.is_whitespace() || c == ':' || c == '!')
+            .next();
+        matches!(
+            head,
+            Some("error" | "failure" | "fail" | "failed" | "fatal")
+        ) || ["not found", "no match", "not applied"]
+            .iter()
+            .any(|phrase| lower.starts_with(phrase) || (index == 0 && lower.contains(phrase)))
+            || (index == 0
+                && lower.split_whitespace().any(|word| {
+                    word.trim_matches(|c: char| matches!(c, ':' | '!' | '.' | ',')) == "failed"
+                }))
+            || (line
+                .split_whitespace()
+                .next()
+                .is_some_and(|word| word.ends_with(':') && text::is_error_line(word)))
+    })
 }
 
 /// A result that says itself that it was cut.
@@ -207,5 +223,30 @@ impl FileState {
             .chain(failures)
             .chain(other.into_iter().flat_map(contents))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_failed;
+
+    #[test]
+    fn detects_write_failures_without_misreading_paths() {
+        for message in [
+            "Edit failed: old_string not found",
+            "Patch not applied",
+            "oldText was not found in a.toml.",
+            "The operation failed.",
+            "Edit: no matching lines",
+        ] {
+            assert!(write_failed(message), "{message}");
+        }
+        for message in [
+            "Wrote: tests/ERROR-failures.toml",
+            "Successfully edited src/error.rs",
+            "Wrote tests/failed.rs",
+        ] {
+            assert!(!write_failed(message), "{message}");
+        }
     }
 }

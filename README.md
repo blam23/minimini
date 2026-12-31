@@ -193,8 +193,10 @@ not how the model would react to it.
 constraints, current file contents, open errors, interrupted work, ...) without
 compaction and with each mode, and reports which answers are still in the
 prompt, how often the window overflows, tokens saved and how much of the prefix
-stays unchanged. It runs offline; `--check` compares with the committed baseline
-(CI does this). With `--base URL` it also asks a real model the questions, and
+stays unchanged. Use a binary that supports `--hard-limit`. The replay passes
+that limit to each compaction and clears stable boundary hints when branching.
+It runs offline, and `--check` compares with the committed baseline in CI.
+With `--base URL` it also asks a real model the questions, and
 records its answers, tool calls, cache hits and times. Results so far:
 [`tools/bench/RESULTS.md`](tools/bench/RESULTS.md).
 

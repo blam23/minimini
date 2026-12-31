@@ -490,7 +490,7 @@ export default function (pi: ExtensionAPI) {
 		// boundaries) usage alone would skip compaction and overflow the
 		// window. Estimate the outgoing size directly (~3 chars per token,
 		// erring high) and take the larger.
-		const estimate = visibleChars(event.messages) / 3 + imageTokens;
+		const estimate = visibleChars(event.messages) / 3 + reserved;
 		const used = Math.max(ctx.getContextUsage()?.tokens ?? 0, estimate);
 		// Fast path: below the trigger and not yet compacting — no process spawn.
 		if (prevCutoff === undefined && used < window * S.trigger && !(S.capChars && hasHugeResult(event.messages, S.capChars))) {
@@ -571,9 +571,10 @@ export default function (pi: ExtensionAPI) {
 				prevCutoff = report.cutoff_step;
 				prevDrop = report.drop_step;
 			}
-			if (S.debug && moved) {
+			if (S.debug && (moved || report.recovered)) {
+				const rendering = report.recovered ? "budget mode recovery" : `cutoff ${report.cutoff_step}, drop ${report.drop_step}`;
 				ctx.ui.notify(
-					`minimini: ${report.tokens_before} → ${report.tokens_after} tokens (cutoff ${report.cutoff_step}, drop ${report.drop_step}, ${(report.micros / 1000).toFixed(1)} ms${report.stability_broken ? ", cache prefix moved" : ""})`,
+					`minimini: ${report.tokens_before} → ${report.tokens_after} tokens (${rendering}, ${(report.micros / 1000).toFixed(1)} ms${report.stability_broken ? ", cache prefix moved" : ""})`,
 					"info",
 				);
 			}

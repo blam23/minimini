@@ -56,6 +56,7 @@ async function compact(
 	chat: Chat,
 	window: number,
 	toolsAllowance: number,
+	client: PredictionLoopHandlerController["client"],
 	cfg: Limits & { profile: string; binary: string },
 	signal?: AbortSignal,
 ): Promise<Outcome> {
@@ -70,7 +71,8 @@ async function compact(
 	}
 	// Room for what minimini does not count, deducted once, here. The system
 	// prompt is a message of the history, so minimini counts it.
-	const reserved = toolsAllowance + like.filter((m) => m.hasFiles?.()).length * cfg.imageTokens;
+	const images = msgs.reduce((count, msg) => count + msg.getFiles(client).filter((file) => file.isImage()).length, 0);
+	const reserved = toolsAllowance + images * cfg.imageTokens;
 	const estimate = visibleChars(like) / 3 + reserved;
 	const B = budgets(window, cfg.trigger, cfg.target, reserved);
 	if (!B) {
@@ -95,9 +97,10 @@ async function compact(
 	const invoke = (a: string[]) => runCompactor(resolveBin(cfg.binary), payload, a, TIMEOUT_MS, signal);
 	const fits = (r: Report) => r.tokens_after <= B.trigger;
 	let best = await invoke(args);
-	let fellBack = false;
+	let budgetSelected = false;
+	const stableMiss = !fits(best.report);
 	let miss: Outcome["miss"];
-	if (!fits(best.report)) {
+	if (stableMiss) {
 		// Checked before the "nothing changed" shortcut: an unchanged result can
 		// still be too big. Budget mode is not bound to a stable prefix, so it can
 		// reach further; try it once, unless protected content alone is over the
@@ -107,16 +110,18 @@ async function compact(
 		if (!hopeless && !best.report.recovered) {
 			try {
 				const retry = await invoke(["compact", "--mode", "budget", ...common]);
-				if (retry.report.tokens_after < best.report.tokens_after) best = retry;
+				if (retry.report.tokens_after < best.report.tokens_after) {
+					best = retry;
+					budgetSelected = true;
+				}
 				detail = ", also after a retry in budget mode";
 			} catch (e) {
 				if ((e as CompactorError).kind === "cancelled") throw e;
 				detail = `; the retry in budget mode failed: ${(e as Error).message}`;
 			}
 		}
-		// The stable boundaries describe a rendering that is not reused.
+		// Clear the hints after a stable miss so the next turn starts fresh.
 		states.delete(key);
-		fellBack = true;
 		if (!fits(best.report)) {
 			const n = best.report.tokens_after;
 			miss = { text: `minimini: about ${k(n)} message tokens, but only ${k(B.trigger)} are available${detail}`, overWindow: n > B.hard };
@@ -142,13 +147,14 @@ async function compact(
 	if (rebuilt.getLength() === 0 || rebuilt.at(rebuilt.getLength() - 1).getRole() !== msgs[msgs.length - 1].getRole()) {
 		throw new MappingError("compacted history does not end like the original");
 	}
-	const moved = fellBack || st?.cutoff !== report.cutoff_step || st?.drop !== report.drop_step;
+	const moved = budgetSelected || st?.cutoff !== report.cutoff_step || st?.drop !== report.drop_step;
 	if (report.recovered) states.delete(key);
-	else if (!fellBack) remember(key, { cutoff: report.cutoff_step, drop: report.drop_step, length: msgs.length });
+	else if (!stableMiss) remember(key, { cutoff: report.cutoff_step, drop: report.drop_step, length: msgs.length });
+	const rendering = report.recovered ? "budget mode recovery" : budgetSelected ? "budget mode fallback" : `cutoff ${report.cutoff_step}, drop ${report.drop_step}`;
 	return {
 		chat: rebuilt,
 		miss,
-		status: `minimini: ${k(report.tokens_before)} → ${k(report.tokens_after)} tokens (${fellBack ? "budget mode fallback" : `cutoff ${report.cutoff_step}, drop ${report.drop_step}`}${
+		status: `minimini: ${k(report.tokens_before)} → ${k(report.tokens_after)} tokens (${rendering}${
 			report.stability_broken || moved ? ", cache prefix moved" : ""
 		}, ${(report.micros / 1000).toFixed(1)} ms)`,
 	};
@@ -178,6 +184,7 @@ export async function predictionLoop(ctl: PredictionLoopHandlerController): Prom
 					history,
 					window,
 					allowance,
+					ctl.client,
 					{ profile: cfg.get("profile"), binary: cfg.get("binary"), ...limits },
 					ctl.abortSignal,
 				);

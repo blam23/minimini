@@ -38,6 +38,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildFixtures } from "./bench/fixtures.mjs";
+import { compactArgs, replay } from "./bench/replay.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BASELINE = join(ROOT, "tools", "bench", "baseline.json");
@@ -61,8 +62,8 @@ function number(name, fallback, ok) {
 	if (!Number.isFinite(n) || !ok(n)) fail(`--${name}: bad value ${opt[name]}`);
 	return n;
 }
-const WINDOW = number("window", 16384, (n) => n > 0);
-const RESERVE = number("reserve", 900, (n) => n >= 0 && n < WINDOW);
+const WINDOW = number("window", 16384, (n) => Number.isSafeInteger(n) && n > 0);
+const RESERVE = number("reserve", 900, (n) => Number.isSafeInteger(n) && n >= 0 && n < WINDOW);
 const TRIGGER = number("trigger", 0.75, (n) => n > 0 && n <= 1);
 const TARGET = number("target", 0.4, (n) => n > 0 && n <= TRIGGER);
 const SEED = number("seed", 1, Number.isInteger);
@@ -101,12 +102,7 @@ const variants = [{ name: "none" }, { name: "stable", mode: "stable" }, { name: 
 for (const c of opt.config) variants.push({ name: basename(c, ".toml"), mode: "stable", config: resolve(c) });
 
 function compact(variant, messages, prev) {
-	const args = ["compact", "--mode", variant.mode, "--target", String(LIMITS.target), "--report", "-"];
-	if (variant.mode === "stable") {
-		args.push("--hold", String(LIMITS.hold));
-		if (prev) args.push("--prev-cutoff", String(prev.cutoff_step), "--prev-drop", String(prev.drop_step));
-	}
-	if (variant.config) args.push("--config", variant.config);
+	const args = compactArgs(variant, LIMITS, HARD, prev);
 	const { out, err, wall } = mm(args, JSON.stringify(messages));
 	return { messages: JSON.parse(out), text: out, report: JSON.parse(err.trim().split("\n").pop()), wall };
 }
@@ -137,57 +133,6 @@ function assertPaired(messages, where) {
 	const calls = messages.flatMap((m) => (m.tool_calls ?? []).map((c) => c.id));
 	const results = messages.filter((m) => m.role === "tool").map((m) => m.tool_call_id);
 	if (calls.join() !== results.join()) throw new Error(`${where}: tool calls and results are not paired`);
-}
-
-/** Grow the history step by step, the way a session would call minimini. */
-function replay(fx, variant) {
-	const turns = [];
-	let prev;
-	let last;
-	let raw;
-	const visit = (list) => {
-		raw = list;
-		let cur = { messages: list, text: JSON.stringify(list), report: undefined, wall: 0 };
-		if (variant.mode) {
-			cur = compact(variant, list, prev);
-			prev = cur.report;
-			assertPaired(cur.messages, `${fx.name}/${variant.name}`);
-		}
-		const size = cur.report?.tokens_after ?? tokens(list);
-		// Bytes in front of the first difference from the previous turn: what a
-		// prefix cache could reuse at best. Not a measured cache hit.
-		let common = 0;
-		if (last) while (common < last.text.length && last.text[common] === cur.text[common]) common++;
-		turns.push({
-			before: cur.report?.tokens_before ?? size,
-			after: size,
-			over: size > HARD,
-			prefix: last ? common / last.text.length : undefined,
-			core: (cur.report?.micros ?? 0) / 1000,
-			wall: cur.wall,
-		});
-		const previous = last;
-		last = cur;
-		return { cur, previous };
-	};
-	const grow = (messages, from) => {
-		let result;
-		let n = 0;
-		for (let len = from; len <= messages.length; len++) {
-			const end = len === messages.length;
-			// Only at points where the model would be called: after a user message
-			// or a complete step.
-			if (messages[len - 1].role === "assistant" || (!end && messages[len].role === "tool")) continue;
-			if (end || n++ % STRIDE === 0) result = visit(messages.slice(0, len));
-		}
-		return result;
-	};
-	let result = grow(fx.messages, 2);
-	if (fx.branch) {
-		const branched = [...fx.messages.slice(0, fx.branch.at), ...fx.branch.messages];
-		result = grow(branched, Math.floor(branched.length * 0.8));
-	}
-	return { turns, raw, final: result.cur, previous: result.previous };
 }
 
 // ---------------------------------------------------------------------- live
@@ -252,7 +197,7 @@ if (live) {
 const results = [];
 for (const fx of buildFixtures(SEED).filter((f) => !opt.only || f.name === opt.only)) {
 	for (const v of variants) {
-		const { turns, raw, final, previous } = replay(fx, v);
+		const { turns, raw, final, previous } = replay(fx, v, { compact, tokens, assertPaired, hard: HARD, stride: STRIDE });
 		const seen = visible(final.messages);
 		const probes = fx.probes.map((p) => ({ q: p.q, retained: seen.includes(p.expect), stale: !!p.stale && !seen.includes(p.expect) && seen.includes(p.stale) }));
 		const t = turns.at(-1);
