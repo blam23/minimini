@@ -188,12 +188,12 @@ fn a_failed_edit_does_not_count_as_a_change() {
         "a.toml",
         "Error: oldText was not found in a.toml.",
     );
-    read(&mut msgs, "rb", "b.toml", "bb");
+    read(&mut msgs, "rb", "tests/ERROR-failures.toml", "bb");
     edit(
         &mut msgs,
         "eb",
-        "b.toml",
-        "Successfully replaced 1 block(s) in b.toml.",
+        "tests/ERROR-failures.toml",
+        "Wrote: tests/ERROR-failures.toml",
     );
     noise(&mut msgs, "n", 40);
     for mode in MODES {

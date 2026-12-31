@@ -66,7 +66,7 @@ the plugin uses `profiles/lmstudio-chat.toml` from the repo (found like the
 binary), which lands close to the goal so whole replies are dropped only when
 removing old reasoning is not enough. Settings:
 enable switch, profile, binary path, trigger and target percent of the
-context window, a fallback window size, tokens to reserve per message with files
+context window, a fallback window size, tokens to reserve per image
 (not counted otherwise), and a status line toggle.
 
 ## Dependency patch

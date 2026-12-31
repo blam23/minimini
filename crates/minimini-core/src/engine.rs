@@ -327,7 +327,7 @@ impl Compactor {
                     );
                     rep.stability_broken = total != before_b;
                     if let Some(p) = note.filter(|_| total > hold_raw) {
-                        total = self.refit_note(conv, &mut rep, total, hold_raw, p);
+                        total = self.refit_note(conv, &mut rep, total, hold_raw, hard, p);
                     }
                 }
                 if total > hard {
@@ -775,7 +775,8 @@ impl Compactor {
         conv: &mut Conversation<'_>,
         rep: &mut Report,
         total: u64,
-        limit: u64,
+        hold: u64,
+        hard: u64,
         p: PlacedNote,
     ) -> u64 {
         let it = &mut conv.items[p.item];
@@ -783,6 +784,13 @@ impl Compactor {
         let intact = it.tokens as i64 == p.prev_tokens as i64 + p.delta
             && !conv.messages[it.msg as usize].dropped;
         let without = (total as i64 - p.delta) as u64;
+        // If even the base rendering exceeds hold, only change the note
+        // when that can save this rendering from hard-limit recovery.
+        let limit = if without > hold && total > hard {
+            hard
+        } else {
+            hold
+        };
         if !intact || without > limit {
             return total;
         }
@@ -809,4 +817,39 @@ fn candidates(q: u32, min: u32, max: u32) -> impl Iterator<Item = u32> {
                 .take_while(move |&x| x < max),
         )
         .chain(std::iter::once(max))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_can_be_omitted_to_meet_hard_limit_when_hold_is_unreachable() {
+        let c = Compactor::new(Config::default());
+        let input = r#"[
+            {"role":"assistant","content":null,"tool_calls":[
+                {"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo hello\"}"}}
+            ]},
+            {"role":"tool","tool_call_id":"a","content":"hello"}
+        ]"#;
+        let mut conv = crate::formats::parse(input, c.counter(), 4).unwrap().conv;
+        let anchor = conv.items.len() - 1;
+        let base = conv.total_tokens();
+        let (total, note) = c.place_note(&mut conv, base, anchor, 2, u64::MAX);
+        let note = note.expect("fixture should produce a note");
+        assert!(total > base);
+        let mut rep = Report {
+            note_tokens: note.delta,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            c.refit_note(&mut conv, &mut rep, total, base - 1, base, note),
+            base
+        );
+        assert_eq!(conv.total_tokens(), base);
+        assert_eq!(conv.items[anchor].text(), "hello");
+        assert_eq!(rep.note_tokens, 0);
+        assert!(rep.stability_broken);
+    }
 }

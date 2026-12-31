@@ -233,3 +233,29 @@ for (const steps of [[{ hang: true }], [miss, { hang: true }]]) {
 	console.log("ok  invalid settings name the field and where it came from");
 }
 console.log("ok");
+
+{
+	const p = host({ window: 4096, system: "s".repeat(3600) });
+	const payload = [{ role: "user", content: "x".repeat(3900) }];
+	fake.plan({ report: { tokens_after: 1300, protected_tokens: 1300 } });
+	await send(p, payload);
+	assert.equal(flag(fake.calls()[0], "--hard-limit"), "1196");
+	assert.match(p.warnings()[0], /1300 message tokens/);
+	assert.equal(p.piMayCompact(), true);
+	console.log("ok  a cold usage estimate includes system and tool reservations");
+}
+
+{
+	const previous = process.env.MINIMINI_DEBUG;
+	process.env.MINIMINI_DEBUG = "1";
+	try {
+		const p = host();
+		fake.plan({ ...ok, report: { ...ok.report, cutoff_step: 0, drop_step: 0, recovered: true, stability_broken: true } });
+		await send(p, big());
+		assert.ok(p.notes.some((n) => n.text.includes("budget mode recovery")));
+	} finally {
+		if (previous === undefined) delete process.env.MINIMINI_DEBUG;
+		else process.env.MINIMINI_DEBUG = previous;
+	}
+	console.log("ok  debug status names internal budget recovery");
+}

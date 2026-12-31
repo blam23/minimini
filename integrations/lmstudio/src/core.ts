@@ -15,7 +15,6 @@ export interface MsgLike {
 	getText(): string;
 	getToolCallRequests(): Array<{ id?: string; name: string; arguments?: Record<string, any> }>;
 	getToolCallResults(): Array<{ content: string; toolCallId?: string; name?: string }>;
-	hasFiles?(): boolean;
 }
 
 export interface OaMessage {

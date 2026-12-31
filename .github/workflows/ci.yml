@@ -33,7 +33,9 @@ jobs:
       - name: Pi extension budgets
         run: node integrations/pi/test-budget.mjs
       - name: Retention benchmark
-        run: node tools/bench.mjs --check
+        run: |
+          node --test tools/bench/replay.test.mjs
+          node tools/bench.mjs --check
       - name: LM Studio plugin
         working-directory: integrations/lmstudio
         run: |

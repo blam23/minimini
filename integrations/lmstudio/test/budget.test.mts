@@ -26,6 +26,7 @@ function chat(chars = WINDOW * 3) {
 async function run(history: Chat, opts: { known?: boolean; signal?: AbortSignal; settings?: Record<string, unknown>; tools?: unknown[]; window?: number } = {}) {
 	const sent: Chat[] = [];
 	const errors: string[] = [];
+	const debug: string[] = [];
 	const window = opts.window ?? WINDOW;
 	const settings: Record<string, unknown> = { enabled: true, profile: "none.toml", binary: fake.bin, triggerPercent: 60, targetPercent: 45, fallbackWindow: window, imageTokens: 1200, debug: false, ...opts.settings };
 	let disposed = false;
@@ -38,7 +39,8 @@ async function run(history: Chat, opts: { known?: boolean; signal?: AbortSignal;
 		}),
 		startToolUseSession: async () => ({ tools: opts.tools ?? [], [Symbol.dispose]() { disposed = true; } }),
 		createStatus: (s: any) => void (s.status === "error" && errors.push(s.text)),
-		debug: () => {},
+		client: { files: {} },
+		debug: (text: string) => void debug.push(text),
 		abortSignal: opts.signal ?? new AbortController().signal,
 	};
 	const before = JSON.stringify(history.getMessagesArray().map((m) => [m.getRole(), m.getText()]));
@@ -50,7 +52,7 @@ async function run(history: Chat, opts: { known?: boolean; signal?: AbortSignal;
 	}
 	assert.equal(JSON.stringify(history.getMessagesArray().map((m) => [m.getRole(), m.getText()])), before, "saved history must not change");
 	assert.ok(disposed, "tool session disposed");
-	return { sent, errors, thrown };
+	return { sent, errors, thrown, debug };
 }
 
 const ok = { report: { tokens_after: 5000, cutoff_step: 8, drop_step: 4 }, keepLast: 1 };
@@ -142,4 +144,39 @@ console.log("ok  cancellation: no retry, no error");
 	assert.deepEqual(limits, { trigger: 60, target: 60, imageTokens: 1200 });
 	assert.deepEqual(problems.map((p) => p.split(" ")[0]), ["triggerPercent", "targetPercent", "imageTokens"]);
 	console.log("ok  reservations over the window and bad settings are reported");
+}
+
+{
+	const file = (name: string, fileType: "image" | "text/plain") =>
+		({ type: "file" as const, name, identifier: name, sizeBytes: 1, fileType });
+	const history = Chat.from({ messages: [{ role: "user", content: [file("left.png", "image"), file("right.png", "image")] }] });
+	fake.plan();
+	const over = await run(history, { window: 2200 });
+	assert.equal(over.sent.length, 0);
+	assert.match(over.thrown!.message, /leaves nothing/);
+	assert.equal(fake.calls().length, 0);
+
+	const mixed = Chat.from({ messages: [{ role: "user", content: [file("left.png", "image"), file("notes.txt", "text/plain")] }] });
+	const fits = await run(mixed, { window: 2200 });
+	assert.deepEqual([fits.sent.length, fits.errors, fits.thrown], [1, [], undefined]);
+	assert.equal(fake.calls().length, 0);
+	console.log("ok  image reservations count each image and exclude text files");
+}
+
+{
+	const unchangedRetry = { report: { tokens_after: TRIGGER + 1 }, keepLast: 1 };
+	for (const steps of [
+		[{ ...miss, report: { ...miss.report, protected_tokens: TRIGGER + 1 } }],
+		[miss, { exit: 3 }],
+		[miss, unchangedRetry],
+	]) {
+		fake.plan(...steps);
+		const r = await run(chat());
+		assert.match(r.debug.find((line) => line.includes("→"))!, /cutoff 8, drop 4/);
+		assert.ok(r.debug.every((line) => !line.includes("budget mode fallback")));
+	}
+	fake.plan({ ...ok, report: { ...ok.report, cutoff_step: 0, drop_step: 0, recovered: true, stability_broken: true } });
+	const r = await run(chat());
+	assert.match(r.debug.find((line) => line.includes("→"))!, /budget mode recovery, cache prefix moved/);
+	console.log("ok  status describes the selected rendering");
 }
