@@ -56,7 +56,9 @@ minimini synth --steps 500 > s.json     # synthetic session for testing
 Input can be a JSON array of messages, a request object with `messages`
 (other fields pass through untouched), or JSONL. `--report -` prints a JSON
 report to stderr: tokens before and after, the boundaries chosen, per-stage
-savings and timing.
+savings and timing. `met` says whether the result is within its `ceiling`;
+if not, `miss_reason` is `protected_content` (what may never be removed is
+already too big, see `protected_tokens`) or `stages_exhausted`.
 
 ### With Pi
 
@@ -89,6 +91,25 @@ is sent to the model.
    `MINIMINI_TAKEOVER=0` to turn off). Manual `/compact` and overflow recovery
    still work. This was found on a real Qwen4 session: a 36 s pause and a
    fully re-processed prompt at 66k tokens, with no minimini compaction.
+
+6. If a result is still over its budget, the extension retries once in budget
+   mode. If that misses too, it warns with the count and lets Pi's own
+   compaction run until a request fits.
+
+| Setting | Environment | Default | |
+|---|---|---|---|
+| `trigger` | `MINIMINI_TRIGGER` | 0.6 | fraction of the window, in (0, 1] |
+| `target` | `MINIMINI_TARGET` | 0.45 | fraction of the window, at most `trigger` |
+| `hold` | `MINIMINI_HOLD` | 1 | keep boundaries until the trigger |
+| `takeover` | `MINIMINI_TAKEOVER` | 1 | cancel Pi's threshold compaction |
+| `capChars` | `MINIMINI_CAP_CHARS` | 0 (off) | run for a single result this long |
+| `timeout` | `MINIMINI_TIMEOUT` | 5000 | ms per run |
+| `toolsAllowance` | `MINIMINI_TOOLS_ALLOWANCE` | measured, else 2000 | tokens reserved for tool schemas |
+| `imageTokens` | `MINIMINI_IMAGE_TOKENS` | 1200 | tokens reserved per image |
+| `config`, `bin`, `debug` | `MINIMINI_CONFIG`, `_BIN`, `_DEBUG` | | profile, binary, notices |
+
+A bad value is replaced by its default, with a warning that names the setting
+and the profile it came from.
 
 This also works with `unsloth start pi`, which links `~/.pi/agent/extensions`
 into its own agent directory.
@@ -166,6 +187,21 @@ window with trigger 0.85 / target 0.40 cut it to 99k. The model's own
 behaviour is whatever it was when recorded, so this measures the compaction,
 not how the model would react to it.
 
+### Check what survives compaction
+
+`tools/bench.mjs` replays synthetic histories with known answers (early
+constraints, current file contents, open errors, interrupted work, ...) without
+compaction and with each mode, and reports which answers are still in the
+prompt, how often the window overflows, tokens saved and how much of the prefix
+stays unchanged. It runs offline; `--check` compares with the committed baseline
+(CI does this). With `--base URL` it also asks a real model the questions, and
+records its answers, tool calls, cache hits and times. Results so far:
+[`tools/bench/RESULTS.md`](tools/bench/RESULTS.md).
+
+```sh
+node tools/bench.mjs --config profiles/my-model.toml
+```
+
 ## How it works
 
 A ladder of reductions, least lossy first. Each stage works oldest-first and
@@ -220,7 +256,18 @@ Things that are never lost:
     boundaries are kept while the result fits `N`, and a move lands at the
     target. Without it every call above the target moves them again, and the
     server's prompt cache is rewritten. The Pi extension passes the trigger
-    level as `N` (setting `hold`, on by default).
+    level as `N` (setting `hold`, on by default). Budget mode ignores it.
+  - `--hard-limit N` is the most message tokens a request may hold: the window
+    less the system prompt, tools, images and reply. It needs
+    `target <= hold <= hard limit`. Above it, fitting matters more than the
+    cache: the prefix is given up if a fresh budget rendering is smaller. For
+    example, a 64k window might use 26k, 48k and 56k. Counts are estimates, so
+    staying within it does not guarantee that the server accepts the request.
+
+`file_state = true` in the `mask` stage (experimental, off by default) decides
+what to keep verbatim by what the history says about files and failures, not by
+age: contents of the files being changed first, then failures that nothing has
+fixed yet, then other current files.
 
 **Hybrid and recurrent models** (Qwen3-Next/Qwen4-style, Mamba hybrids):
 llama.cpp can only resume these from context checkpoints. Any change to
@@ -229,6 +276,11 @@ is. Compact rarely and deeply: use low `low_water` values, as in
 [`profiles/qwen4-unsloth.toml`](profiles/qwen4-unsloth.toml).
 
 ### Tokens
+
+minimini counts the messages it is given, plus the profile's
+`message_overhead` for each. It does not count tool schemas, a system prompt
+sent separately, or images (`uncounted_parts` in the report): the caller takes
+those off the window, once. Both integrations do.
 
 The default counter is a single-pass heuristic, calibrated with a scale and
 a per-message overhead in the profile. Against real server counts from a Qwen
@@ -253,7 +305,7 @@ Measured on synthetic sessions:
 - `crates/minimini-cli`: the `minimini` binary.
 - `integrations/pi`: the Pi extension and a mock-Pi test harness (Node 22.6+).
 - `integrations/lmstudio`: the LM Studio plugin (experimental).
-- `tools/`: `tune.mjs` (measure a model, write a profile), `replay.mjs` (replay Pi sessions to compare settings), `serve-gemma4.ps1` (serve Gemma 4 with llama.cpp).
+- `tools/`: `tune.mjs` (measure a model, write a profile), `replay.mjs` (replay Pi sessions to compare settings), `bench.mjs` (what survives compaction), `latency.mjs` (cost per call), `serve-gemma4.ps1` (serve Gemma 4 with llama.cpp).
 - `profiles/`: TOML presets.
 - `assets/`: logo. `*-path.svg` are the same logos with the text converted to outlines, so they do not depend on an installed font; the README and the site use those. The font-based `logo.svg`, `mark.svg` and `wordmark-*.svg` come from `python assets/make_logo.py`.
 - `docs/`: the GitHub Pages site; deployed by `.github/workflows/pages.yml`.

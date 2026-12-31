@@ -51,12 +51,19 @@ enum Cmd {
         /// Stable mode: drop step reported by the previous call.
         #[arg(long)]
         prev_drop: Option<u32>,
-        /// Stable mode: keep previous boundaries while the result fits this
-        /// many tokens (default: the target). A value above --target gives
-        /// trigger/target hysteresis: --target is where a move lands, --hold
-        /// is when it happens.
+        /// Stable mode: the trigger. Keep previous boundaries while the result
+        /// fits this many tokens (default: the target). A value above --target
+        /// gives trigger/target hysteresis: --target is where a move lands,
+        /// --hold is when it happens. Budget mode ignores it.
         #[arg(long)]
         hold: Option<u64>,
+        /// Most message tokens the request may hold: the context window less
+        /// the system prompt, tool schemas and reply. Requires target <= hold
+        /// <= hard limit. Above it, stable mode gives up its cached prefix if
+        /// that makes the result smaller. Counts are estimates, so staying
+        /// within it does not guarantee that the server accepts the request.
+        #[arg(long)]
+        hard_limit: Option<u64>,
         /// Write a JSON report to this file, or `-` for stderr.
         #[arg(long)]
         report: Option<String>,
@@ -154,6 +161,7 @@ fn run(cli: Cli) -> Result<(), String> {
             prev_cutoff,
             prev_drop,
             hold,
+            hard_limit,
             report,
             tokenizer,
         } => {
@@ -166,7 +174,10 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             let text = read_input(&input)?;
             let counter = counter(&cfg, &tokenizer)?;
-            let compactor = Compactor::with_counter(cfg, counter);
+            let mut compactor = Compactor::with_counter(cfg, counter);
+            if let Some(h) = hard_limit {
+                compactor = compactor.with_hard_limit(h);
+            }
             let target = match (target, ratio) {
                 (Some(t), _) => Target::Tokens(t),
                 (None, Some(r)) => Target::Ratio(r),

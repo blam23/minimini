@@ -1,8 +1,8 @@
 //! Drives the reduction ladder towards a token goal.
 
-use crate::config::{Config, Mode};
-use crate::ir::{Conversation, Role};
-use crate::note;
+use crate::config::{Config, Mode, StageConfig};
+use crate::ir::{Conversation, Item, Kind, Role};
+use crate::note::{self, Note};
 use crate::stages::{self, Ctx, Stage, StageStats};
 use crate::tokens::{Heuristic, TokenCounter};
 use serde::Serialize;
@@ -26,7 +26,8 @@ pub struct Request {
     pub prev_cutoff: Option<u32>,
     /// Stable mode: the drop step reported by the previous call.
     pub prev_drop: Option<u32>,
-    /// Stable mode: hysteresis ceiling in tokens (default: the target).
+    /// Stable mode only (budget mode ignores it): hysteresis ceiling, i.e. the
+    /// trigger, in tokens (default: the target).
     /// Previous boundaries are kept while the result stays within `hold`;
     /// only when they stop fitting does everything move, to the low-water
     /// mark below the target. With `hold` above the target, `target` is where
@@ -41,8 +42,41 @@ pub struct Report {
     pub mode: &'static str,
     pub tokens_before: u64,
     pub tokens_after: u64,
+    /// Requested target in tokens (a ratio is resolved against
+    /// `tokens_before`).
+    pub target: u64,
+    /// Internal stopping point: the target less the safety margin.
     pub goal: u64,
+    /// The count `met` is judged against: the target in budget mode, the
+    /// hold (trigger) in stable mode.
+    pub ceiling: u64,
+    /// Whether the result is within `ceiling`. In stable mode a result
+    /// between the target and the hold is fine; see `target_met`.
     pub met: bool,
+    /// Whether the result is within the requested target.
+    pub target_met: bool,
+    /// Hard limit in effect, if one was set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hard_limit: Option<u64>,
+    /// Whether the estimated result is within the hard limit. Token counts
+    /// are estimates, so this is not a guarantee that the request fits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub within_hard_limit: Option<bool>,
+    /// Stable mode exceeded the hard limit and was replaced by a budget
+    /// rendering from scratch: the prefix is new and there are no boundaries.
+    pub recovered: bool,
+    /// Tokens no built-in stage can remove under this configuration: a lower
+    /// bound on any result.
+    pub protected_tokens: u64,
+    /// Why `met` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub miss_reason: Option<MissReason>,
+    /// Non-text content parts (images, ...) in the input. They are passed
+    /// through but not counted: the caller must reserve room for them.
+    pub uncounted_parts: u32,
+    /// Tokens the compaction note added. Not part of `stages`:
+    /// `tokens_after = tokens_before - sum(stages.saved) + note_tokens`.
+    pub note_tokens: i64,
     /// Stable mode: assistant step before which everything was compacted
     /// (pass back as `prev_cutoff` next call).
     pub cutoff_step: u32,
@@ -58,8 +92,37 @@ pub struct Report {
     pub micros: u64,
 }
 
+/// Why a result is above its ceiling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissReason {
+    /// Protected content alone exceeds the ceiling: no compaction can help.
+    ProtectedContent,
+    /// The stages ran out of things to reduce.
+    StagesExhausted,
+}
+
+/// A note appended to a tool result, with what is needed to take it back.
+struct PlacedNote {
+    item: usize,
+    /// End of the messages the note covers.
+    upto: usize,
+    prev_edit: Option<String>,
+    prev_tokens: u32,
+    delta: i64,
+}
+
+/// One stable-mode rendering.
+struct Rendering {
+    total: u64,
+    stages: Vec<StageStats>,
+    note: Option<PlacedNote>,
+}
+
 pub struct Compactor {
     pub cfg: Config,
+    /// See [`Compactor::with_hard_limit`].
+    hard_limit: Option<u64>,
     stages: Vec<Box<dyn Stage>>,
     counter: Box<dyn TokenCounter>,
 }
@@ -77,9 +140,45 @@ impl Compactor {
         let stages = cfg.stages.iter().map(stages::build).collect();
         Self {
             cfg,
+            hard_limit: None,
             stages,
             counter,
         }
+    }
+
+    /// Set the most message tokens a request may hold (the context window
+    /// less whatever the caller reserves). With target and hold (trigger):
+    /// above the trigger, compaction aims for the target; above the hard
+    /// limit, stable mode gives up its prefix and boundaries if a fresh
+    /// budget rendering is smaller. Requires target <= hold <= hard limit.
+    pub fn with_hard_limit(mut self, tokens: u64) -> Self {
+        self.hard_limit = Some(tokens);
+        self
+    }
+
+    /// Check the ordering target <= hold <= hard limit. Without a hard limit
+    /// anything goes (a hold below the target is raised to it).
+    pub fn check(&self, req: &Request) -> Result<(), String> {
+        if let Target::Ratio(r) = req.target {
+            if !r.is_finite() || r <= 0.0 {
+                return Err(format!("ratio must be finite and > 0, got {r}"));
+            }
+        }
+        let Some(hard) = self.hard_limit else {
+            return Ok(());
+        };
+        if let Target::Tokens(t) = req.target {
+            if t > hard {
+                return Err(format!("target ({t}) must be <= hard limit ({hard})"));
+            }
+            if let Some(h) = req.hold.filter(|&h| h < t) {
+                return Err(format!("target ({t}) must be <= hold ({h})"));
+            }
+        }
+        if let Some(h) = req.hold.filter(|&h| h > hard) {
+            return Err(format!("hold ({h}) must be <= hard limit ({hard})"));
+        }
+        Ok(())
     }
 
     /// Add a custom stage at the end of the ladder.
@@ -98,8 +197,10 @@ impl Compactor {
             Target::Tokens(t) => t,
             Target::Ratio(r) => (before as f64 * r) as u64,
         };
+        let hard = self.hard_limit.unwrap_or(u64::MAX);
+        let target = target.min(hard);
         let goal = (target as f64 * (1.0 - self.cfg.safety_margin)) as u64;
-        let hold_raw = req.hold.unwrap_or(target).max(target);
+        let hold_raw = req.hold.unwrap_or(target).max(target).min(hard);
         let hold = (hold_raw as f64 * (1.0 - self.cfg.safety_margin)) as u64;
         let steps = conv.step_count();
         let w = self.window(conv, goal);
@@ -116,7 +217,15 @@ impl Compactor {
                 Mode::Stable => "stable",
             },
             tokens_before: before,
+            target,
             goal,
+            ceiling: match self.cfg.mode {
+                Mode::Budget => target,
+                Mode::Stable => hold_raw,
+            },
+            hard_limit: self.hard_limit,
+            protected_tokens: self.protected(conv, window_start),
+            uncounted_parts: conv.uncounted_parts,
             messages: conv.messages.len(),
             steps,
             ..Default::default()
@@ -126,22 +235,7 @@ impl Compactor {
         let n = conv.messages.len();
         match self.cfg.mode {
             Mode::Budget => {
-                if total > goal {
-                    total = self.run(
-                        conv,
-                        &mut rep,
-                        total,
-                        goal,
-                        false,
-                        0..n,
-                        n,
-                        window_start,
-                        |_| true,
-                    );
-                    total = self.add_note(conv, total, window_start, true);
-                } else {
-                    total = self.run_always(conv, &mut rep, total, goal, n);
-                }
+                total = self.budget_pass(conv, &mut rep, total, goal, window_start);
             }
             Mode::Stable => {
                 let q = self.cfg.stable.quantum_steps.max(1);
@@ -149,13 +243,14 @@ impl Compactor {
                 let maxk = if steps > w { first_protected } else { 0 };
                 let (pk, pd) = (req.prev_cutoff.unwrap_or(0), req.prev_drop.unwrap_or(0));
                 let hinted = pk > 0 && pk <= maxk && pd <= pk;
+                let mut note = None;
                 if total > hold || pk > 0 {
                     // Reuse the previous boundaries while they still fit: the
                     // rendering depends only on (input, k, d), so the prefix
                     // is byte-identical to the previous call's.
                     let reuse = if hinted {
                         let res = self.attempt(conv, before, goal, pk, pd);
-                        (res.0 <= hold).then_some((pk, pd, res))
+                        (res.total <= hold).then_some((pk, pd, res))
                     } else {
                         None
                     };
@@ -176,20 +271,20 @@ impl Compactor {
                             };
                             let mut d = min_d.min(k);
                             let mut res = self.attempt(conv, before, goal, k, d);
-                            while res.0 > tgt && k < maxk {
+                            while res.total > tgt && k < maxk {
                                 k = next(k, maxk);
                                 res = self.attempt(conv, before, goal, k, d);
                             }
                             // Masking alone has a floor (each step keeps a
                             // stub), so long sessions also drop whole steps
                             // before a second boundary `d <= k`.
-                            if k > 0 && res.0 > tgt {
+                            if k > 0 && res.total > tgt {
                                 // Drops rewrite the start of the history (a
                                 // full prefix-cache miss), so aim lower.
                                 let tgt_d = (goal as f64 * self.cfg.stable.drop_low_water) as u64;
-                                d = self.choose_drop(conv, res.0, tgt_d, k, q, d);
+                                d = self.choose_drop(conv, res.total, tgt_d, k, q, d);
                                 res = self.attempt(conv, before, goal, k, d);
-                                while res.0 > tgt_d && d < k {
+                                while res.total > tgt_d && d < k {
                                     d = next(d, k);
                                     res = self.attempt(conv, before, goal, k, d);
                                 }
@@ -197,8 +292,10 @@ impl Compactor {
                             (k, d, res)
                         }
                     };
-                    total = res.0;
-                    rep.stages = res.1;
+                    total = res.total;
+                    rep.stages = res.stages;
+                    rep.note_tokens = res.note.as_ref().map_or(0, |p| p.delta);
+                    note = res.note;
                     rep.cutoff_step = k;
                     rep.drop_step = d;
                 } else {
@@ -229,14 +326,137 @@ impl Compactor {
                         |s| !s.local(),
                     );
                     rep.stability_broken = total != before_b;
+                    if let Some(p) = note.filter(|_| total > hold_raw) {
+                        total = self.refit_note(conv, &mut rep, total, hold_raw, p);
+                    }
+                }
+                if total > hard {
+                    total = self.recover(conv, &mut rep, before, total, goal, window_start);
                 }
             }
         }
         rep.tokens_after = total;
         debug_assert_eq!(total, conv.total_tokens());
-        rep.met = total <= hold_raw;
+        rep.met = total <= rep.ceiling;
+        rep.target_met = total <= target;
+        rep.within_hard_limit = self.hard_limit.map(|h| total <= h);
+        if !rep.met {
+            rep.miss_reason = Some(if rep.protected_tokens > rep.ceiling {
+                MissReason::ProtectedContent
+            } else {
+                MissReason::StagesExhausted
+            });
+        }
         rep.micros = t0.elapsed().as_micros() as u64;
         rep
+    }
+
+    /// Budget mode: the ladder until the goal is met, then the note, sized to
+    /// stay within the target.
+    fn budget_pass(
+        &self,
+        conv: &mut Conversation<'_>,
+        rep: &mut Report,
+        total: u64,
+        goal: u64,
+        window_start: usize,
+    ) -> u64 {
+        let n = conv.messages.len();
+        if total <= goal {
+            return self.run_always(conv, rep, total, goal, n);
+        }
+        let total = self.run(conv, rep, total, goal, false, 0..n, n, window_start, |_| {
+            true
+        });
+        let (total, note) = self.add_note(conv, total, window_start, Some(rep.target));
+        rep.note_tokens = note.map_or(0, |p| p.delta);
+        total
+    }
+
+    /// The stable rendering is above the hard limit: try budget mode from
+    /// scratch and keep whichever is smaller. A request that is rejected
+    /// costs more than a cold prompt cache.
+    fn recover(
+        &self,
+        conv: &mut Conversation<'_>,
+        rep: &mut Report,
+        before: u64,
+        stable_total: u64,
+        goal: u64,
+        window_start: usize,
+    ) -> u64 {
+        let items: Vec<_> = conv
+            .items
+            .iter_mut()
+            .map(|i| (i.edit.take(), i.tokens, i.pinned, i.stubbed))
+            .collect();
+        let dropped: Vec<bool> = conv.messages.iter().map(|m| m.dropped).collect();
+        conv.reset();
+        let mut r = Report {
+            target: rep.target,
+            ..Default::default()
+        };
+        let total = self.budget_pass(conv, &mut r, before, goal, window_start);
+        if total < stable_total {
+            rep.stages = r.stages;
+            rep.note_tokens = r.note_tokens;
+            rep.cutoff_step = 0;
+            rep.drop_step = 0;
+            rep.stability_broken = true;
+            rep.recovered = true;
+            return total;
+        }
+        for (it, (edit, tokens, pinned, stubbed)) in conv.items.iter_mut().zip(items) {
+            it.edit = edit;
+            it.tokens = tokens;
+            it.pinned = pinned;
+            it.stubbed = stubbed;
+        }
+        for (m, d) in conv.messages.iter_mut().zip(dropped) {
+            m.dropped = d;
+        }
+        stable_total
+    }
+
+    /// Lower bound on any result: what the built-in stages never edit or
+    /// drop. System, user and other non-agent text always counts. Steps that
+    /// cannot be dropped (the recent window and the latest writes) count
+    /// their framing, replies and results of excluded tools, plus, inside the
+    /// window, their tool calls. Reducible content is not counted.
+    fn protected(&self, conv: &Conversation<'_>, window_start: usize) -> u64 {
+        let can_drop = self.cfg.mode == Mode::Stable
+            || self
+                .cfg
+                .stages
+                .iter()
+                .any(|s| matches!(s, StageConfig::DropOldest(d) if !d.disabled));
+        let writes = stages::protected_steps(conv, &self.cfg.tools, window_start);
+        let excluded = |i: &Item<'_>| {
+            i.tool_name
+                .as_deref()
+                .is_some_and(|n| self.cfg.tools.exclude.iter().any(|e| e == n))
+        };
+        let mut sum = 0u64;
+        for (mi, m) in conv.messages.iter().enumerate() {
+            let agent = matches!(m.role, Role::Assistant | Role::Tool);
+            let recent = mi >= window_start;
+            if agent && can_drop && !recent && !writes[mi] {
+                continue;
+            }
+            sum += m.overhead as u64;
+            for it in &conv.items[conv.items_of(mi)] {
+                let fixed = match it.kind {
+                    Kind::System | Kind::User | Kind::AssistantText => true,
+                    Kind::ToolCall => recent,
+                    Kind::ToolResult => excluded(it),
+                    Kind::Thinking => false,
+                };
+                if fixed {
+                    sum += it.tokens_orig as u64;
+                }
+            }
+        }
+        sum
     }
 
     /// Recent-window size in steps: `window_steps`, shrunk (to no fewer than
@@ -296,11 +516,12 @@ impl Compactor {
         goal: u64,
         k: u32,
         d: u32,
-    ) -> (u64, Vec<StageStats>) {
+    ) -> Rendering {
         conv.reset();
         let n = conv.messages.len();
         let mut r = Report::default();
         let mut t = self.run(conv, &mut r, before, goal, true, 0..n, n, 0, |s| s.local());
+        let mut note = None;
         if k > 0 {
             let c = conv.step_start(k);
             let prefix = |s: &dyn Stage| s.stable_prefix() && !s.local();
@@ -330,9 +551,14 @@ impl Compactor {
                 }
                 r.stages.push(st);
             }
-            t = self.add_note(conv, t, c, false);
+            // Always the full note: its text may only depend on (input, k, d).
+            (t, note) = self.add_note(conv, t, c, None);
         }
-        (t, r.stages)
+        Rendering {
+            total: t,
+            stages: r.stages,
+            note,
+        }
     }
 
     /// Pick the drop step: the first candidate (multiples of `q` from
@@ -465,30 +691,107 @@ impl Compactor {
     }
 
     /// Append the compaction note to the last edited tool result before
-    /// `end` (messages). In budget mode the note covers up to that result.
-    fn add_note(&self, conv: &mut Conversation<'_>, total: u64, end: usize, budget: bool) -> u64 {
+    /// `end` (messages). With a `limit` (budget mode) the note covers up to
+    /// that result, and is shortened or left out to keep the total within it.
+    fn add_note(
+        &self,
+        conv: &mut Conversation<'_>,
+        total: u64,
+        end: usize,
+        limit: Option<u64>,
+    ) -> (u64, Option<PlacedNote>) {
         if !self.cfg.note.enabled || end == 0 {
-            return total;
+            return (total, None);
         }
         let Some(anchor) = note::anchor(conv, end) else {
-            return total;
+            return (total, None);
         };
-        let upto = if budget {
+        let upto = if limit.is_some() {
             conv.items[anchor].msg as usize + 1
         } else {
             end
         };
-        let text = note::build(conv, upto, &self.cfg);
-        if text.is_empty() {
+        self.place_note(conv, total, anchor, upto, limit.unwrap_or(u64::MAX))
+    }
+
+    /// Put the largest note that keeps the total within `limit` on item
+    /// `anchor`, counting the whole edited text.
+    fn place_note(
+        &self,
+        conv: &mut Conversation<'_>,
+        total: u64,
+        anchor: usize,
+        upto: usize,
+        limit: u64,
+    ) -> (u64, Option<PlacedNote>) {
+        let old = conv.items[anchor].tokens;
+        let rest = total - old as u64;
+        let fitted = {
+            let Some(note) = Note::collect(conv, upto, &self.cfg) else {
+                return (total, None);
+            };
+            let base = conv.items[anchor].text();
+            let fit = |keep: Option<usize>| {
+                let text = format!("{base}\n{}", note.render(keep));
+                let tokens = self.counter.count(&text);
+                (rest + tokens as u64 <= limit).then_some((text, tokens))
+            };
+            fit(None).or_else(|| {
+                // Largest number of entries that fits. `best` is always a
+                // counted fit, so a non-monotonic counter only costs entries.
+                let (mut lo, mut hi, mut best) = (1, note.listed().saturating_sub(1), None);
+                while lo <= hi {
+                    let mid = lo + (hi - lo) / 2;
+                    match fit(Some(mid)) {
+                        Some(f) => {
+                            best = Some(f);
+                            lo = mid + 1;
+                        }
+                        None => hi = mid - 1,
+                    }
+                }
+                best
+            })
+        };
+        let Some((text, tokens)) = fitted else {
+            return (total, None);
+        };
+        let it = &mut conv.items[anchor];
+        it.tokens = tokens;
+        let placed = PlacedNote {
+            item: anchor,
+            upto,
+            prev_edit: it.edit.replace(text),
+            prev_tokens: old,
+            delta: tokens as i64 - old as i64,
+        };
+        (rest + tokens as u64, Some(placed))
+    }
+
+    /// Stable mode is over `limit` even after the fallback. If the note is
+    /// what does not fit, shorten or remove it; that changes the prefix.
+    fn refit_note(
+        &self,
+        conv: &mut Conversation<'_>,
+        rep: &mut Report,
+        total: u64,
+        limit: u64,
+        p: PlacedNote,
+    ) -> u64 {
+        let it = &mut conv.items[p.item];
+        // The fallback may have dropped or cut the anchor since.
+        let intact = it.tokens as i64 == p.prev_tokens as i64 + p.delta
+            && !conv.messages[it.msg as usize].dropped;
+        let without = (total as i64 - p.delta) as u64;
+        if !intact || without > limit {
             return total;
         }
-        let it = &mut conv.items[anchor];
-        let new = format!("{}\n{}", it.text(), text);
-        let tokens = self.counter.count(&new);
-        let old = it.tokens;
-        it.tokens = tokens;
-        it.edit = Some(new);
-        total + tokens as u64 - old as u64
+        it.edit = p.prev_edit;
+        it.tokens = p.prev_tokens;
+        let (total, note) = self.place_note(conv, without, p.item, p.upto, limit);
+        rep.note_tokens = note.map_or(0, |n| n.delta);
+        rep.stability_broken = true;
+        total
     }
 }
 

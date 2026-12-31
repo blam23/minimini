@@ -10,6 +10,7 @@
 
 pub mod config;
 pub mod engine;
+pub mod file_state;
 pub mod formats;
 pub mod ir;
 pub mod note;
@@ -19,7 +20,7 @@ pub mod text;
 pub mod tokens;
 
 pub use config::{Config, Mode};
-pub use engine::{Compactor, Report, Request, Target};
+pub use engine::{Compactor, MissReason, Report, Request, Target};
 pub use formats::Error;
 
 /// Parse `input` (array, request object or JSONL), compact it and serialize
@@ -29,6 +30,7 @@ pub fn compact_json(
     compactor: &Compactor,
     req: &Request,
 ) -> Result<(String, Report), Error> {
+    compactor.check(req).map_err(formats::Error)?;
     let mut doc = formats::parse(input, compactor.counter(), compactor.cfg.message_overhead)?;
     let report = compactor.compact(&mut doc.conv, req);
     let mut out = String::with_capacity(input.len() / 2);

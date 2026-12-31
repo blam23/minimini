@@ -7,6 +7,7 @@
 use crate::config::Config;
 use crate::ir::{Conversation, Kind};
 use crate::text;
+use foldhash::HashMap;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
@@ -33,18 +34,21 @@ pub fn anchor(conv: &Conversation<'_>, end: usize) -> Option<usize> {
 #[derive(Deserialize)]
 struct CowStr<'a>(#[serde(borrow)] Cow<'a, str>);
 
-/// Ordered set with counts.
+/// Ordered set with counts. `order` keeps first-seen order for rendering;
+/// `index` only makes lookups cheap when a history holds many distinct entries.
 #[derive(Default)]
 struct Tally<'a> {
     order: Vec<Cow<'a, str>>,
     counts: Vec<u32>,
+    index: HashMap<Cow<'a, str>, usize>,
 }
 
 impl<'a> Tally<'a> {
     fn add(&mut self, s: Cow<'a, str>) {
-        if let Some(i) = self.order.iter().position(|x| *x == s) {
+        if let Some(&i) = self.index.get(&s) {
             self.counts[i] += 1;
         } else {
+            self.index.insert(s.clone(), self.order.len());
             self.order.push(s);
             self.counts.push(1);
         }
@@ -102,85 +106,150 @@ impl Ord for CowStr<'_> {
     }
 }
 
+/// The facts behind a note, collected once so it can be rendered at several
+/// sizes.
+pub struct Note<'a> {
+    read: Tally<'a>,
+    written: Tally<'a>,
+    commands: Tally<'a>,
+    elided: u32,
+    errors: u32,
+    dropped: usize,
+    max_files: usize,
+    max_commands: usize,
+}
+
+/// Full note text for the messages before `upto`, or an empty string when
+/// there is nothing to list.
 pub fn build(conv: &Conversation<'_>, upto: usize, cfg: &Config) -> String {
-    let t = &cfg.tools;
-    let mut read = Tally::default();
-    let mut written = Tally::default();
-    let mut commands = Tally::default();
-    let mut elided = 0u32;
-    let mut errors = 0u32;
-    let end_item = if upto >= conv.messages.len() {
-        conv.items.len()
-    } else {
-        conv.messages[upto].items.start as usize
-    };
-    for it in &conv.items[..end_item] {
-        match it.kind {
-            Kind::ToolCall => {
-                let name = it.tool_name.as_deref().unwrap_or("");
-                let is = |list: &[String]| list.iter().any(|x| x == name);
-                let (r, w, s) = (is(&t.read), is(&t.write), is(&t.shell));
-                if !(r || w || s) {
-                    continue;
-                }
-                let Ok(args) = serde_json::from_str::<BTreeMap<CowStr<'_>, &RawValue>>(&it.orig)
-                else {
-                    continue;
-                };
-                if r || w {
-                    if let Some(p) = arg(&args, &t.path_keys) {
-                        if r { read.add(p) } else { written.add(p) }
+    Note::collect(conv, upto, cfg).map_or_else(String::new, |n| n.render(None))
+}
+
+impl<'a> Note<'a> {
+    /// Gather files, commands and counts from the messages before `upto`.
+    /// `None` when no file or command was seen.
+    pub fn collect(conv: &'a Conversation<'_>, upto: usize, cfg: &Config) -> Option<Self> {
+        let t = &cfg.tools;
+        let mut n = Note {
+            read: Tally::default(),
+            written: Tally::default(),
+            commands: Tally::default(),
+            elided: 0,
+            errors: 0,
+            dropped: 0,
+            max_files: cfg.note.max_files,
+            max_commands: cfg.note.max_commands,
+        };
+        let end_item = if upto >= conv.messages.len() {
+            conv.items.len()
+        } else {
+            conv.messages[upto].items.start as usize
+        };
+        for it in &conv.items[..end_item] {
+            match it.kind {
+                Kind::ToolCall => {
+                    let name = it.tool_name.as_deref().unwrap_or("");
+                    let is = |list: &[String]| list.iter().any(|x| x == name);
+                    let (r, w, s) = (is(&t.read), is(&t.write), is(&t.shell));
+                    if !(r || w || s) {
+                        continue;
                     }
-                } else if let Some(c) = arg(&args, &t.command_keys) {
-                    let line = c.lines().next().unwrap_or("");
-                    commands.add(Cow::Owned(text::clip(line, 100).to_string()));
+                    let Ok(args) =
+                        serde_json::from_str::<BTreeMap<CowStr<'_>, &RawValue>>(&it.orig)
+                    else {
+                        continue;
+                    };
+                    if r || w {
+                        if let Some(p) = arg(&args, &t.path_keys) {
+                            if r { n.read.add(p) } else { n.written.add(p) }
+                        }
+                    } else if let Some(c) = arg(&args, &t.command_keys) {
+                        let line = c.lines().next().unwrap_or("");
+                        n.commands
+                            .add(Cow::Owned(text::clip(line, 100).to_string()));
+                    }
                 }
-            }
-            Kind::ToolResult if it.changed() => {
-                elided += 1;
-                if text::first_error_line(&it.orig).is_some() {
-                    errors += 1;
+                Kind::ToolResult if it.changed() => {
+                    n.elided += 1;
+                    if text::first_error_line(&it.orig).is_some() {
+                        n.errors += 1;
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
+        if n.entries() == 0 {
+            return None;
+        }
+        n.dropped = conv.messages[..upto.min(conv.messages.len())]
+            .iter()
+            .filter(|m| m.dropped && m.role == crate::ir::Role::Assistant)
+            .count();
+        Some(n)
     }
-    if read.order.is_empty() && written.order.is_empty() && commands.order.is_empty() {
-        return String::new();
+
+    /// Distinct files and commands seen (an upper bound on what is listed).
+    pub fn entries(&self) -> usize {
+        self.written.order.len() + self.read.order.len() + self.commands.order.len()
     }
-    let dropped = conv.messages[..upto.min(conv.messages.len())]
-        .iter()
-        .filter(|m| m.dropped && m.role == crate::ir::Role::Assistant)
-        .count();
-    let mut s = String::from("[minimini note: earlier context was compacted");
-    let _ = write!(s, "; {elided} tool outputs shortened");
-    if dropped > 0 {
-        let _ = write!(
-            s,
-            "; {dropped} earlier steps removed (their files and commands are still listed here)"
-        );
+
+    /// Entries a full note lists, after `max_files` / `max_commands`.
+    pub fn listed(&self) -> usize {
+        self.written.order.len().min(self.max_files)
+            + self.read.order.len().min(self.max_files)
+            + self.commands.order.len().min(self.max_commands)
     }
-    if errors > 0 {
-        let _ = write!(s, ", {errors} of which reported errors");
+
+    /// Render the note. `keep` limits the number of listed entries: modified
+    /// files first (losing track of an edit costs the most), then files
+    /// read, then commands. A list left without entries is omitted.
+    pub fn render(&self, keep: Option<usize>) -> String {
+        let mut s = String::from("[minimini note: earlier context was compacted");
+        let _ = write!(s, "; {} tool outputs shortened", self.elided);
+        if self.dropped > 0 {
+            let _ = write!(
+                s,
+                "; {} earlier steps removed ({})",
+                self.dropped,
+                if keep.is_none() {
+                    "their files and commands are still listed here"
+                } else {
+                    "some of their files and commands are listed here"
+                }
+            );
+        }
+        if self.errors > 0 {
+            let _ = write!(s, ", {} of which reported errors", self.errors);
+        }
+        s.push(']');
+        let mut left = keep.unwrap_or(usize::MAX);
+        for (title, tally, max, quote) in [
+            ("files modified", &self.written, self.max_files, false),
+            ("files read", &self.read, self.max_files, false),
+            ("commands run", &self.commands, self.max_commands, true),
+        ] {
+            let n = tally.order.len().min(max).min(left);
+            if tally.order.is_empty() || (keep.is_some() && n == 0) {
+                continue;
+            }
+            left -= n;
+            let _ = write!(s, "\n{title}: {}", tally.render(n, quote));
+        }
+        s
     }
-    s.push(']');
-    let n = &cfg.note;
-    if !written.order.is_empty() {
-        let _ = write!(
-            s,
-            "\nfiles modified: {}",
-            written.render(n.max_files, false)
-        );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tally_keeps_first_seen_order_and_counts() {
+        let mut t = Tally::default();
+        for s in ["b", "a", "b", "c", "a", "b"] {
+            t.add(Cow::Borrowed(s));
+        }
+        assert_eq!(t.render(10, false), "b (×3), a (×2), c");
+        assert_eq!(t.render(2, true), "`b` (×3), `a` (×2), … 1 more");
     }
-    if !read.order.is_empty() {
-        let _ = write!(s, "\nfiles read: {}", read.render(n.max_files, false));
-    }
-    if !commands.order.is_empty() {
-        let _ = write!(
-            s,
-            "\ncommands run: {}",
-            commands.render(n.max_commands, true)
-        );
-    }
-    s
 }

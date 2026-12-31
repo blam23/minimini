@@ -41,7 +41,12 @@ sessions, and cache behaviour after a compaction.
 
 Anything unmappable (a user message that changed, a tag that is missing, a
 timeout, a crash) falls back to sending the full history, with a red status
-line in the chat. The plugin never blocks a reply.
+line in the chat.
+
+If the result is still over the trigger, the plugin retries once in budget
+mode, and shows a red status line if that misses too. The request is sent
+anyway, unless its estimated size is over the context length the model
+reports: then the plugin stops with an error before inference.
 
 Compaction happens once per user turn. Messages added during a tool loop in
 that same turn are not compacted until the next turn.
@@ -61,7 +66,8 @@ the plugin uses `profiles/lmstudio-chat.toml` from the repo (found like the
 binary), which lands close to the goal so whole replies are dropped only when
 removing old reasoning is not enough. Settings:
 enable switch, profile, binary path, trigger and target percent of the
-context window, a fallback window size, and a status line toggle.
+context window, a fallback window size, tokens to reserve per message with files
+(not counted otherwise), and a status line toggle.
 
 ## Dependency patch
 

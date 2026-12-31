@@ -2,9 +2,14 @@ import { Chat, ChatMessage, type PredictionLoopHandlerController, type Tool } fr
 import { configSchematics } from "./config";
 import {
 	type Boundaries,
+	CompactorError,
+	type Limits,
 	MappingError,
 	type MsgLike,
 	type OaMessage,
+	type Report,
+	budgets,
+	checkLimits,
 	conversationKey,
 	planRebuild,
 	toOpenAI,
@@ -23,17 +28,17 @@ function remember(key: string, b: Boundaries) {
 	while (states.size > MAX_STATES) states.delete(states.keys().next().value as string);
 }
 
-async function windowOf(model: unknown, fallback: number): Promise<number> {
+async function windowOf(model: unknown, fallback: number): Promise<{ window: number; known: boolean }> {
 	try {
 		const f = (model as { getContextLength?: () => Promise<number> }).getContextLength;
 		if (typeof f === "function") {
 			const n = await f.call(model);
-			if (Number.isFinite(n) && n > 0) return n;
+			if (Number.isFinite(n) && n > 0) return { window: n, known: true };
 		}
 	} catch {
 		// generator plugins have no context length
 	}
-	return fallback;
+	return { window: fallback, known: false };
 }
 
 function k(n: number): string {
@@ -43,40 +48,91 @@ function k(n: number): string {
 interface Outcome {
 	chat: Chat;
 	status?: string;
+	/** The budget was not met; `overWindow` when even the whole window is too small. */
+	miss?: { text: string; overWindow: boolean };
 }
 
 async function compact(
 	chat: Chat,
 	window: number,
 	toolsAllowance: number,
-	cfg: { profile: string; binary: string; trigger: number; target: number },
+	cfg: Limits & { profile: string; binary: string },
 	signal?: AbortSignal,
 ): Promise<Outcome> {
 	const msgs = chat.getMessagesArray();
-	const key = conversationKey(msgs as unknown as MsgLike[]);
+	const like = msgs as unknown as MsgLike[];
+	const key = conversationKey(like);
 	let st = states.get(key);
 	// History got shorter (message deleted / regenerated): old boundaries are meaningless.
 	if (st && msgs.length < st.length) {
 		states.delete(key);
 		st = undefined;
 	}
-	const estimate = visibleChars(msgs as unknown as MsgLike[]) / 3 + toolsAllowance;
+	// Room for what minimini does not count, deducted once, here. The system
+	// prompt is a message of the history, so minimini counts it.
+	const reserved = toolsAllowance + like.filter((m) => m.hasFiles?.()).length * cfg.imageTokens;
+	const estimate = visibleChars(like) / 3 + reserved;
+	const B = budgets(window, cfg.trigger, cfg.target, reserved);
+	if (!B) {
+		states.delete(key);
+		return {
+			chat,
+			miss: { text: `minimini: tools and files need about ${k(reserved)} tokens, which leaves nothing of the ${k(window)} window for messages`, overWindow: true },
+		};
+	}
 	// Fast path: small history and not compacting yet -> no process spawn.
 	if (!st && estimate < window * (cfg.trigger / 100)) return { chat };
 
-	const target = Math.max(1024, Math.floor(window * (cfg.target / 100)) - toolsAllowance);
-	const oa = toOpenAI(msgs as unknown as MsgLike[]);
-	const args = ["compact", "--mode", "stable", "--target", String(target), "--report", "-"];
+	const oa = toOpenAI(like);
+	const payload = JSON.stringify({ messages: oa });
+	const common = ["--target", String(B.target), "--hard-limit", String(B.hard), "--report", "-"];
+	const profile = resolveProfile(cfg.profile);
+	if (profile) common.push("--config", profile);
+	const args = ["compact", "--mode", "stable", ...common, "--hold", String(B.trigger)];
 	if (st?.cutoff !== undefined) args.push("--prev-cutoff", String(st.cutoff));
 	if (st?.drop !== undefined) args.push("--prev-drop", String(st.drop));
-	const profile = resolveProfile(cfg.profile);
-	if (profile) args.push("--config", profile);
 
-	const { out, report } = await runCompactor(resolveBin(cfg.binary), JSON.stringify({ messages: oa }), args, TIMEOUT_MS, signal);
-	if (report.cutoff_step === 0 && report.drop_step === 0 && report.tokens_after === report.tokens_before) return { chat };
+	const invoke = (a: string[]) => runCompactor(resolveBin(cfg.binary), payload, a, TIMEOUT_MS, signal);
+	const fits = (r: Report) => r.tokens_after <= B.trigger;
+	let best = await invoke(args);
+	let fellBack = false;
+	let miss: Outcome["miss"];
+	if (!fits(best.report)) {
+		// Checked before the "nothing changed" shortcut: an unchanged result can
+		// still be too big. Budget mode is not bound to a stable prefix, so it can
+		// reach further; try it once, unless protected content alone is over the
+		// budget or minimini already fell back to it by itself.
+		const hopeless = (best.report.protected_tokens ?? 0) > B.trigger;
+		let detail = hopeless ? " and protected content alone is larger" : "";
+		if (!hopeless && !best.report.recovered) {
+			try {
+				const retry = await invoke(["compact", "--mode", "budget", ...common]);
+				if (retry.report.tokens_after < best.report.tokens_after) best = retry;
+				detail = ", also after a retry in budget mode";
+			} catch (e) {
+				if ((e as CompactorError).kind === "cancelled") throw e;
+				detail = `; the retry in budget mode failed: ${(e as Error).message}`;
+			}
+		}
+		// The stable boundaries describe a rendering that is not reused.
+		states.delete(key);
+		fellBack = true;
+		if (!fits(best.report)) {
+			const n = best.report.tokens_after;
+			miss = { text: `minimini: about ${k(n)} message tokens, but only ${k(B.trigger)} are available${detail}`, overWindow: n > B.hard };
+		}
+	}
+	const { out, report } = best;
+	if (report.cutoff_step === 0 && report.drop_step === 0 && report.tokens_after === report.tokens_before) return { chat, miss };
 
-	const compacted = (JSON.parse(out) as { messages: OaMessage[] }).messages;
-	const plans = planRebuild(msgs as unknown as MsgLike[], oa, compacted);
+	let compacted: OaMessage[] | undefined;
+	try {
+		compacted = (JSON.parse(out) as { messages?: OaMessage[] }).messages;
+	} catch {
+		// reported below
+	}
+	if (!Array.isArray(compacted)) throw new CompactorError("malformed", "minimini produced no message list");
+	const plans = planRebuild(like, oa, compacted);
 	const rebuilt = Chat.empty();
 	for (const p of plans) {
 		if ("keep" in p) rebuilt.append(msgs[p.keep]);
@@ -86,11 +142,13 @@ async function compact(
 	if (rebuilt.getLength() === 0 || rebuilt.at(rebuilt.getLength() - 1).getRole() !== msgs[msgs.length - 1].getRole()) {
 		throw new MappingError("compacted history does not end like the original");
 	}
-	const moved = st?.cutoff !== report.cutoff_step || st?.drop !== report.drop_step;
-	remember(key, { cutoff: report.cutoff_step, drop: report.drop_step, length: msgs.length });
+	const moved = fellBack || st?.cutoff !== report.cutoff_step || st?.drop !== report.drop_step;
+	if (report.recovered) states.delete(key);
+	else if (!fellBack) remember(key, { cutoff: report.cutoff_step, drop: report.drop_step, length: msgs.length });
 	return {
 		chat: rebuilt,
-		status: `minimini: ${k(report.tokens_before)} → ${k(report.tokens_after)} tokens (cutoff ${report.cutoff_step}, drop ${report.drop_step}${
+		miss,
+		status: `minimini: ${k(report.tokens_before)} → ${k(report.tokens_after)} tokens (${fellBack ? "budget mode fallback" : `cutoff ${report.cutoff_step}, drop ${report.drop_step}`}${
 			report.stability_broken || moved ? ", cache prefix moved" : ""
 		}, ${(report.micros / 1000).toFixed(1)} ms)`,
 	};
@@ -107,8 +165,12 @@ export async function predictionLoop(ctl: PredictionLoopHandlerController): Prom
 		let chat = history;
 
 		if (cfg.get("enabled")) {
+			let miss: Outcome["miss"];
+			let windowKnown = false;
 			try {
-				const window = await windowOf(model, cfg.get("fallbackWindow"));
+				const { limits, problems } = checkLimits({ trigger: cfg.get("triggerPercent"), target: cfg.get("targetPercent"), imageTokens: cfg.get("imageTokens") });
+				if (problems.length) ctl.createStatus({ status: "error", text: `minimini settings: ${problems.join("; ")}` });
+				const { window, known } = await windowOf(model, cfg.get("fallbackWindow"));
 				const allowance = Math.ceil(
 					tools.reduce((n, t) => n + JSON.stringify((t as { parametersJsonSchema?: unknown }).parametersJsonSchema ?? {}).length + t.description.length, 0) / 3,
 				);
@@ -116,20 +178,33 @@ export async function predictionLoop(ctl: PredictionLoopHandlerController): Prom
 					history,
 					window,
 					allowance,
-					{ profile: cfg.get("profile"), binary: cfg.get("binary"), trigger: cfg.get("triggerPercent"), target: cfg.get("targetPercent") },
+					{ profile: cfg.get("profile"), binary: cfg.get("binary"), ...limits },
 					ctl.abortSignal,
 				);
+				windowKnown = known;
+				miss = r.miss;
 				chat = r.chat;
 				if (r.status) {
 					ctl.debug(r.status);
 					if (cfg.get("debug")) ctl.createStatus({ status: "done", text: r.status });
 				}
 			} catch (e) {
-				// Never block the chat: fall back to the full history.
+				// The user pressed stop: nothing failed, and nothing should be sent.
+				if ((e as CompactorError).kind === "cancelled") return;
+				// minimini itself failed: fall back to the full history.
 				const msg = `minimini failed, sending full history: ${(e as Error).message}`;
 				ctl.debug(msg);
 				if (cfg.get("debug")) ctl.createStatus({ status: "error", text: msg });
 				chat = history;
+			}
+			if (miss) {
+				ctl.debug(miss.text);
+				ctl.createStatus({ status: "error", text: miss.text });
+				// The model's own context length is known and the request is over it:
+				// say so now instead of after a long prefill or a silent truncation.
+				if (miss.overWindow && windowKnown) {
+					throw new Error(`${miss.text}. The request does not fit this model's context. Shorten the last message, start a new chat, or load the model with a larger context.`);
+				}
 			}
 		}
 

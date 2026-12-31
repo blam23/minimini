@@ -230,6 +230,73 @@ export interface Report {
 	drop_step: number;
 	stability_broken: boolean;
 	micros: number;
+	/** The rest is absent from older binaries. */
+	target?: number;
+	ceiling?: number;
+	target_met?: boolean;
+	within_hard_limit?: boolean;
+	protected_tokens?: number;
+	miss_reason?: "protected_content" | "stages_exhausted";
+	recovered?: boolean;
+}
+
+export type FailureKind = "cancelled" | "process" | "malformed";
+
+/** minimini did not produce a usable result (as opposed to one that misses its budget). */
+export class CompactorError extends Error {
+	kind: FailureKind;
+	constructor(kind: FailureKind, message: string) {
+		super(message);
+		this.kind = kind;
+	}
+}
+
+export interface Budgets {
+	/** Where a compaction lands. */
+	target: number;
+	/** When one happens (`--hold`). */
+	trigger: number;
+	/** Window minus reservations. */
+	hard: number;
+}
+
+/**
+ * Message-token budgets once `reserved` tokens (tool schemas, attached files)
+ * are taken off the window. The system prompt is part of LM Studio's history,
+ * so minimini counts it and it must not be reserved again. Undefined when
+ * nothing is left for messages.
+ */
+export function budgets(window: number, triggerPercent: number, targetPercent: number, reserved: number): Budgets | undefined {
+	const hard = Math.floor(window - reserved);
+	if (hard <= 0) return undefined;
+	const target = Math.min(hard, Math.max(1024, Math.floor(window * (targetPercent / 100)) - reserved));
+	const trigger = Math.min(hard, Math.max(target, Math.floor(window * (triggerPercent / 100)) - reserved));
+	return { target, trigger, hard };
+}
+
+export interface Limits {
+	trigger: number;
+	target: number;
+	imageTokens: number;
+}
+
+/** Replace unusable plugin settings and say which ones and why. */
+export function checkLimits(raw: { trigger: unknown; target: unknown; imageTokens: unknown }): { limits: Limits; problems: string[] } {
+	const problems: string[] = [];
+	const num = (field: string, v: unknown, ok: (n: number) => boolean, want: string, fallback: number): number => {
+		if (v === undefined) return fallback;
+		if (typeof v === "number" && Number.isFinite(v) && ok(v)) return v;
+		problems.push(`${field} must be ${want}, got ${String(v)} (using ${fallback})`);
+		return fallback;
+	};
+	const percent = (n: number) => n > 0 && n <= 100;
+	const trigger = num("triggerPercent", raw.trigger, percent, "in (0, 100]", 60);
+	let target = num("targetPercent", raw.target, percent, "in (0, 100]", Math.min(45, trigger));
+	if (target > trigger) {
+		problems.push(`targetPercent (${target}) must not exceed triggerPercent (${trigger}) (using ${trigger})`);
+		target = trigger;
+	}
+	return { limits: { trigger, target, imageTokens: num("imageTokens", raw.imageTokens, (n) => n >= 0, ">= 0", 1200) }, problems };
 }
 
 export interface Boundaries {

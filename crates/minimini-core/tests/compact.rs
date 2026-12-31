@@ -717,3 +717,232 @@ fn recent_edits_survive_dropping_so_work_is_not_redone() {
         );
     }
 }
+
+// ---- budget correctness: hold, the note, and honest reports -----------------
+
+fn run_with(
+    input: &str,
+    c: Config,
+    target: u64,
+    hold: Option<u64>,
+) -> (String, minimini_core::Report) {
+    compact_json(
+        input,
+        &Compactor::new(c),
+        &Request {
+            target: Target::Tokens(target),
+            prev_cutoff: None,
+            prev_drop: None,
+            hold,
+        },
+    )
+    .unwrap()
+}
+
+/// `n` calls of the same command, each with the same noisy result.
+fn repeated_calls(n: usize) -> String {
+    let mut msgs = Vec::new();
+    for i in 0..n {
+        let id = format!("c{i}");
+        msgs.push(call(
+            &id,
+            "bash",
+            serde_json::json!({"command": "echo hello"}),
+        ));
+        msgs.push(result(&id, "foo ".repeat(100)));
+    }
+    Value::Array(msgs).to_string()
+}
+
+/// The count of the emitted text, from scratch.
+fn recount(out: &str, c: &Config) -> u64 {
+    let counter = minimini_core::tokens::Heuristic {
+        scale: c.tokens.scale,
+        digit_group: c.tokens.digit_group,
+    };
+    minimini_core::formats::parse(out, &counter, c.message_overhead)
+        .unwrap()
+        .conv
+        .total_tokens()
+}
+
+/// Per-stage savings and the note's delta must explain the whole change.
+fn assert_reconciles(rep: &minimini_core::Report) {
+    let saved: i64 = rep.stages.iter().map(|s| s.saved).sum();
+    assert_eq!(
+        rep.tokens_before as i64 - saved + rep.note_tokens,
+        rep.tokens_after as i64,
+        "{rep:?}"
+    );
+}
+
+#[test]
+fn budget_note_never_pushes_a_fitting_result_over_target() {
+    let input = repeated_calls(6);
+    let c = cfg(Mode::Budget);
+    let (out, rep) = run_with(&input, c.clone(), 400, None);
+    assert!(rep.tokens_after <= 400, "{rep:?}");
+    assert!(rep.met, "{rep:?}");
+    assert_eq!(rep.tokens_after, recount(&out, &c));
+    assert_reconciles(&rep);
+    assert_paired(&messages(&out));
+}
+
+#[test]
+fn budget_mode_ignores_hold() {
+    let text = "abc ".repeat(500);
+    let input = serde_json::json!([{"role": "user", "content": text}]).to_string();
+    let (out, rep) = run_with(&input, cfg(Mode::Budget), 100, Some(2000));
+    assert_eq!(out, input, "a user message is never edited");
+    assert_eq!(rep.tokens_after, 504);
+    assert!(!rep.met, "{rep:?}");
+    let (out2, rep2) = run_with(&input, cfg(Mode::Budget), 100, None);
+    assert_eq!((out2, rep2.met), (out, rep.met));
+}
+
+#[test]
+fn savings_and_note_reconcile_in_both_modes() {
+    let input = synth::session(120, 12, Dialect::OpenAi).to_string();
+    for mode in [Mode::Budget, Mode::Stable] {
+        for target in [60_000, 15_000, 6_000, 500] {
+            let c = cfg(mode);
+            let (out, rep) = run_with(&input, c.clone(), target, None);
+            assert_reconciles(&rep);
+            assert_eq!(rep.tokens_after, recount(&out, &c), "{mode:?} {target}");
+            assert_eq!(rep.met, rep.tokens_after <= target, "{mode:?} {target}");
+            assert_eq!(rep.miss_reason.is_some(), !rep.met);
+            assert!(rep.protected_tokens <= rep.tokens_after, "{rep:?}");
+        }
+    }
+}
+
+#[test]
+fn note_is_shortened_at_entry_boundaries() {
+    // Distinct commands and files, so the full note has many entries.
+    let mut msgs = vec![serde_json::json!({"role": "user", "content": "go"})];
+    msgs.push(call(
+        "w",
+        "write",
+        serde_json::json!({"path": "src/made.rs", "content": "x"}),
+    ));
+    msgs.push(result("w", "wrote src/made.rs".into()));
+    for i in 0..30 {
+        let id = format!("c{i}");
+        msgs.push(call(
+            &id,
+            "bash",
+            serde_json::json!({"command": format!("run-check --case {i}")}),
+        ));
+        msgs.push(result(&id, "plain filler words here\n".repeat(40)));
+    }
+    let input = Value::Array(msgs).to_string();
+    let (mut shortened, mut full) = (0, 0);
+    for target in (900..5000).step_by(20) {
+        let (out, rep) = run_with(&input, cfg(Mode::Budget), target, None);
+        assert_reconciles(&rep);
+        let mut bare = cfg(Mode::Budget);
+        bare.note.enabled = false;
+        let (_, plain) = run_with(&input, bare, target, None);
+        assert_eq!(plain.note_tokens, 0);
+        assert_eq!(rep.met, plain.met, "the note must not decide the outcome");
+        if !out.contains("[minimini note") {
+            continue;
+        }
+        if out.contains("some of their files") || !out.contains("… 11 more") {
+            shortened += 1;
+        } else {
+            full += 1;
+        }
+        // Whole entries only, and the modified file goes last.
+        assert!(out.contains("files modified: src/made.rs"), "{target}");
+        for line in out.split("\\n").filter(|l| l.starts_with("commands run")) {
+            let line = line.split('"').next().unwrap();
+            assert_eq!(line.matches('`').count() % 2, 0, "{line}");
+        }
+    }
+    assert!(
+        shortened > 0 && full > 0,
+        "shortened {shortened}, full {full}"
+    );
+}
+
+#[test]
+fn budget_edge_cases() {
+    // Exact fit: nothing may be reduced further, but the target is met.
+    let user = serde_json::json!([{"role": "user", "content": "abc ".repeat(500)}]).to_string();
+    let (out, rep) = run_with(&user, cfg(Mode::Budget), 504, None);
+    assert_eq!(
+        (out.as_str(), rep.met, rep.target_met),
+        (user.as_str(), true, true)
+    );
+    let (_, rep) = run_with(&user, cfg(Mode::Budget), 503, None);
+    assert!(!rep.met);
+    assert_eq!(rep.protected_tokens, 504);
+    assert_eq!(
+        rep.miss_reason,
+        Some(minimini_core::MissReason::ProtectedContent)
+    );
+    // No tool result to carry a note.
+    assert_eq!(rep.note_tokens, 0);
+
+    // Impossible target with reducible content left over: the stages ran out.
+    let (out, rep) = run_with(&repeated_calls(6), cfg(Mode::Budget), 60, None);
+    assert!(!rep.met && !out.contains("[minimini note"), "{rep:?}");
+    assert_eq!(
+        rep.miss_reason,
+        Some(minimini_core::MissReason::StagesExhausted)
+    );
+
+    // Same fixture as the note regression, without a note.
+    let mut c = cfg(Mode::Budget);
+    c.note.enabled = false;
+    let (_, rep) = run_with(&repeated_calls(6), c, 400, None);
+    assert_eq!((rep.tokens_after, rep.met), (380, true));
+
+    // Excluded results are protected.
+    let mut c = cfg(Mode::Budget);
+    c.tools.exclude = vec!["bash".into()];
+    let (_, rep) = run_with(&repeated_calls(1), c, 50, None);
+    assert_eq!(rep.protected_tokens, rep.tokens_after);
+}
+
+// ---- round trips ---------------------------------------------------------------
+
+#[test]
+fn round_trip_unicode_large_args_images_and_parallel_results() {
+    // Spacing, escapes and key order that a re-serializer would change.
+    let big = "héllo wörld 漢字 🙂 \\u00e9 \\\"q\\\" ".repeat(400);
+    let raw = [
+        r#"{ "role":"user", "content":[{"type":"text","text":"見て 🙂 é"}, {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}} ], "z":1, "a":2 }"#.to_string(),
+        format!(r#"{{"role":"assistant","content":null,"tool_calls":[{{"id":"a","type":"function","function":{{"name":"write","arguments":"{{\"path\":\"ü.txt\",\"content\":\"{}\"}}"}}}},{{"id":"b","type":"function","function":{{"name":"bash","arguments":"{{\"command\":\"ls\"}}"}}}}]}}"#, "x".repeat(20_000)),
+        r#"{"role":"tool","tool_call_id":"a","content":"ok"}"#.to_string(),
+        format!(r#"{{"role":"tool","tool_call_id":"b","content":"{big}"}}"#),
+        r#"{"role":"assistant" , "content":"done ✓"}"#.to_string(),
+    ];
+    let input = format!("[{}]", raw.join(","));
+    let mut doc_out = String::new();
+    for mode in [Mode::Budget, Mode::Stable] {
+        let c = cfg(mode);
+        let (out, rep) = run_with(&input, c.clone(), 1_000_000, None);
+        assert_eq!(out, input, "{mode:?}: untouched bytes");
+        assert_eq!(rep.uncounted_parts, 1, "the image is flagged, not counted");
+        assert_eq!(rep.tokens_before, recount(&input, &c));
+
+        // Under pressure only the oversized result changes; every other
+        // message is copied byte for byte.
+        let (out, rep) = run_with(&input, c.clone(), rep.tokens_before - 500, None);
+        assert_paired(&messages(&out));
+        assert_eq!(rep.tokens_after, recount(&out, &c));
+        for i in [0, 2, 4] {
+            assert!(out.contains(&raw[i]), "{mode:?}: message {i} was rewritten");
+        }
+        doc_out.push_str(&out);
+    }
+    assert!(doc_out.contains("data:image/png;base64,AAAA"));
+
+    // Pi: one result message holding several text parts and an image.
+    let pi = r#"[{"role":"assistant","content":[{"type":"toolCall","id":"t","name":"read","arguments":{"path":"é.png", "n": 1.0}}]},{"role":"toolResult","toolCallId":"t","toolName":"read","content":[{"type":"text","text":"一"},{"type":"image","data":"AA"},{"type":"text","text":"二"}],"isError":false}]"#;
+    let (out, rep) = run_with(pi, cfg(Mode::Stable), 1_000_000, None);
+    assert_eq!(out, pi);
+    assert_eq!(rep.uncounted_parts, 1);
+}

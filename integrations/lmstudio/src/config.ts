@@ -46,5 +46,16 @@ export const configSchematics = createConfigSchematics()
 		},
 		16384,
 	)
+	.field(
+		"imageTokens",
+		"numeric",
+		{
+			displayName: "Tokens to reserve per message with files",
+			subtitle: "Images and files are not counted, and their real cost depends on the model.",
+			int: true,
+			min: 0,
+		},
+		1200,
+	)
 	.field("debug", "boolean", { displayName: "Show compaction status in chat" }, true)
 	.build();
