@@ -18,7 +18,7 @@ memchr = "2"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 foldhash = "0.2"
-toml = "0.8"
+toml = "1.2"
 clap = { version = "4", features = ["derive"] }
 
 [profile.release]
