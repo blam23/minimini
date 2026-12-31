@@ -17,7 +17,7 @@ serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
 memchr = "2"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
-foldhash = "0.1"
+foldhash = "0.2"
 toml = "0.8"
 clap = { version = "4", features = ["derive"] }
 
