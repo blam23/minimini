@@ -5,6 +5,7 @@
 
 use super::{Ctx, Stage};
 use crate::config::MaskConfig;
+use crate::file_state::FileState;
 use crate::ir::Kind;
 use crate::text;
 
@@ -18,15 +19,40 @@ impl Stage for Mask {
     fn run(&self, cx: &mut Ctx<'_, '_>) {
         let budget = (cx.goal as f64 * self.0.pin_max_fraction) as u64;
         let mut used = 0u64;
-        for i in cx.recent_file_reads(self.0.pin_files, self.0.pin_max_tokens) {
-            let t = cx.conv.items[i].tokens as u64;
+        let state = self
+            .0
+            .file_state
+            .then(|| FileState::build(cx.conv, cx.tools, cx.horizon));
+        let candidates = match &state {
+            Some(s) => s.valuable(self.0.pin_files),
+            None => cx.recent_file_reads(self.0.pin_files, self.0.pin_max_tokens),
+        };
+        for i in candidates {
+            let it = &cx.conv.items[i];
+            let t = it.tokens as u64;
+            if state.is_some() && (it.stubbed || it.tokens_orig > self.0.pin_max_tokens) {
+                continue;
+            }
             if used + t > budget {
+                // Smaller candidates may still fit when they are ranked by value.
+                if state.is_some() {
+                    continue;
+                }
                 break;
             }
             used += t;
             cx.conv.items[i].pinned = true;
         }
-        let items = cx.item_range(cx.old_region());
+        let range = cx.item_range(cx.old_region());
+        // Oldest first, after anything known to be superseded.
+        let mut first: Vec<usize> = state
+            .iter()
+            .flat_map(FileState::superseded)
+            .filter(|i| range.contains(i))
+            .collect();
+        first.sort_unstable();
+        // Masking an item twice is harmless: it is a stub by then.
+        let items = first.into_iter().chain(range);
         for i in items {
             if cx.done() {
                 return;

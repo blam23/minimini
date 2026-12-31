@@ -355,6 +355,12 @@ pub struct MaskConfig {
     /// Total pinned content stays under this fraction of the goal (most
     /// recently touched files first), so pins cannot crowd out headroom.
     pub pin_max_fraction: f64,
+    /// Experimental: choose what to keep by what the history says about files
+    /// and failures instead of by age. The same pin limits then go to the
+    /// contents of files being changed, failures nothing has fixed yet, and
+    /// other current file contents, in that order; budget mode masks
+    /// superseded reads first.
+    pub file_state: bool,
 }
 
 impl Default for MaskConfig {
@@ -366,6 +372,7 @@ impl Default for MaskConfig {
             pin_files: 3,
             pin_max_tokens: 6000,
             pin_max_fraction: 0.15,
+            file_state: false,
         }
     }
 }

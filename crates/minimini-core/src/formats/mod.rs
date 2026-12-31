@@ -200,6 +200,7 @@ fn build<'a>(
     let mut conv = Conversation {
         messages: Vec::with_capacity(raws.len()),
         items: Vec::with_capacity(raws.len() * 2),
+        uncounted_parts: 0,
     };
     // call-id -> tool-call item index
     let mut calls: foldhash::HashMap<Cow<'a, str>, u32> = Default::default();
@@ -279,7 +280,8 @@ fn build<'a>(
                                     it.call_id = Some(id.0);
                                 }
                             }
-                            _ => {} // images etc. pass through untouched
+                            // images etc. pass through untouched
+                            _ => conv.uncounted_parts += 1,
                         }
                     }
                 }

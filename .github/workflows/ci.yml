@@ -30,6 +30,10 @@ jobs:
         run: node integrations/pi/test-harness.mjs 150
       - name: Pi extension profiles
         run: node integrations/pi/test-profiles.mjs
+      - name: Pi extension budgets
+        run: node integrations/pi/test-budget.mjs
+      - name: Retention benchmark
+        run: node tools/bench.mjs --check
       - name: LM Studio plugin
         working-directory: integrations/lmstudio
         run: |
@@ -37,6 +41,7 @@ jobs:
           npx tsc --noEmit -p .
           node test/core.test.mts
           node --import ./test/register.mjs test/loop.test.mts
+          node --import ./test/register.mjs test/budget.test.mts
 
   # The same per-platform build and packaging a release does.
   build:

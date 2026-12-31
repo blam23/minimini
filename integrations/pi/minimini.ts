@@ -56,13 +56,32 @@
  *                              of the window (default 0.45); the system
  *                              prompt is subtracted
  *   timeout / MINIMINI_TIMEOUT ms before giving up and sending the original
- *                              (default 5000)
+ *                              (default 5000); applies to each run, and an
+ *                              unmet budget is retried once
  *   debug / MINIMINI_DEBUG     notify after each compaction
  *   capChars / MINIMINI_CAP_CHARS
  *                              also run minimini below the trigger when any
  *                              tool result is longer than this many characters,
  *                              so a profile's `cap` stage can shorten it as it
  *                              arrives (default 0 = off)
+ *   toolsAllowance / MINIMINI_TOOLS_ALLOWANCE
+ *                              tokens reserved for tool schemas (default:
+ *                              measured from Pi's active tools, or 2000 when
+ *                              Pi does not expose them)
+ *   imageTokens / MINIMINI_IMAGE_TOKENS
+ *                              tokens reserved per image (default 1200, with a
+ *                              notice: the real cost depends on the model)
+ *
+ * Who counts what: minimini counts the message list, including the per-message
+ * template overhead of its profile. The system prompt, tool schemas and images
+ * are outside that count, so this extension takes them off the window once,
+ * before deriving three message budgets:
+ *   target <= trigger (--hold) <= hard limit (window - reservations).
+ * Invalid settings fall back to their defaults and are named in a warning.
+ *
+ * Unmet budgets: if the stable result is above the trigger, minimini runs once
+ * more in budget mode. If that misses too, a warning gives the count, and Pi's
+ * own threshold compaction is allowed again until a request fits.
  */
 
 import { spawn } from "node:child_process";
@@ -86,11 +105,13 @@ function localSettings(): Record<string, unknown> {
 	const p = process.env.MINIMINI_LOCAL || join(HERE, "minimini.local.json");
 	try {
 		return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {};
-	} catch {
+	} catch (e) {
+		localError = `${p}: ${(e as Error).message}`;
 		return {};
 	}
 }
 
+let localError: string | undefined;
 const LOCAL = localSettings();
 
 function defaultBin(): string {
@@ -111,6 +132,10 @@ export interface Settings {
 	hold: boolean;
 	/** Cancel Pi's own threshold-triggered (LLM summary) compaction; minimini manages the context. */
 	takeover: boolean;
+	/** Tokens reserved for tool schemas; undefined = measure Pi's active tools. */
+	toolsAllowance?: number;
+	/** Tokens reserved per image; undefined = unknown, use DEFAULT_IMAGE_TOKENS. */
+	imageTokens?: number;
 }
 
 export interface ModelLike {
@@ -118,24 +143,23 @@ export interface ModelLike {
 	id?: string;
 }
 
-const num = (v: string | undefined, fallback: number): number => {
-	const n = Number(v);
-	return v !== undefined && Number.isFinite(n) ? n : fallback;
-};
-
 /**
  * Settings for the active model. Per field: MINIMINI_* environment variable,
  * then the first entry of `profiles` whose `match` (a case-insensitive regex
  * tested against "provider/id") fits the model, then the top-level setting in
  * minimini.local.json, then the default. A `profiles` entry may set config,
  * trigger, target, capChars, timeout, debug, bin and name.
+ *
+ * Bad values never throw: the default is used and `problems` names the field,
+ * where it came from (environment variable, profile or top level) and why.
  */
 export function resolveSettings(
 	model: ModelLike | undefined,
 	local: Record<string, unknown>,
 	environment: Record<string, string | undefined>,
-): { settings: Settings; profile?: string } {
+): { settings: Settings; profile?: string; problems: string[] } {
 	const key = `${model?.provider ?? ""}/${model?.id ?? ""}`;
+	const problems: string[] = [];
 	let entry: Record<string, unknown> | undefined;
 	if (Array.isArray(local.profiles)) {
 		for (const p of local.profiles as Array<Record<string, unknown>>) {
@@ -145,7 +169,7 @@ export function resolveSettings(
 					break;
 				}
 			} catch {
-				// an invalid regex never matches
+				problems.push(`profiles: match ${JSON.stringify(p.match)} is not a valid regex (ignored)`);
 			}
 		}
 	}
@@ -153,25 +177,73 @@ export function resolveSettings(
 		const v = environment[envName] ?? (entry?.[k] as unknown) ?? local[k];
 		return v === undefined || v === null || v === "" ? undefined : String(v);
 	};
-	const timeout = num(get("MINIMINI_TIMEOUT", "timeout"), 5000);
-	const cap = num(get("MINIMINI_CAP_CHARS", "capChars"), 0);
+	const profile = entry ? String(entry.name ?? entry.match) : undefined;
+	/** Where `get` found a field, for messages. */
+	const source = (envName: string, k: string): string => {
+		if (environment[envName] !== undefined) return envName;
+		return (entry?.[k] ?? undefined) !== undefined ? `profile "${profile}": ${k}` : k;
+	};
+	/** A finite number accepted by `ok`, else undefined (reported if it was set). */
+	const number = (envName: string, k: string, ok: (n: number) => boolean, want: string): number | undefined => {
+		const v = get(envName, k);
+		if (v === undefined) return undefined;
+		const n = Number(v);
+		if (Number.isFinite(n) && ok(n)) return n;
+		problems.push(`${source(envName, k)} must be ${want}, got ${JSON.stringify(v)} (using the default)`);
+		return undefined;
+	};
+	const fraction = (n: number) => n > 0 && n <= 1;
+	const nonNegative = (n: number) => n >= 0;
+	const trigger = number("MINIMINI_TRIGGER", "trigger", fraction, "a fraction in (0, 1]") ?? 0.6;
+	let target = number("MINIMINI_TARGET", "target", fraction, "a fraction in (0, 1]") ?? Math.min(0.45, trigger);
+	if (target > trigger) {
+		problems.push(`${source("MINIMINI_TARGET", "target")} (${target}) must not exceed trigger (${trigger}) (using ${trigger})`);
+		target = trigger;
+	}
 	return {
 		settings: {
 			bin: get("MINIMINI_BIN", "bin") ?? defaultBin(),
 			config: get("MINIMINI_CONFIG", "config"),
-			trigger: num(get("MINIMINI_TRIGGER", "trigger"), 0.6),
-			target: num(get("MINIMINI_TARGET", "target"), 0.45),
-			timeoutMs: timeout > 0 ? timeout : 5000,
+			trigger,
+			target,
+			timeoutMs: number("MINIMINI_TIMEOUT", "timeout", (n) => n > 0, "a positive number of milliseconds") ?? 5000,
 			debug: ["1", "true"].includes(String(get("MINIMINI_DEBUG", "debug") ?? "").toLowerCase()),
-			capChars: cap > 0 ? cap : 0,
+			capChars: number("MINIMINI_CAP_CHARS", "capChars", nonNegative, "a number >= 0") ?? 0,
 			hold: !["0", "false"].includes(String(get("MINIMINI_HOLD", "hold") ?? "1").toLowerCase()),
 			takeover: !["0", "false"].includes(String(get("MINIMINI_TAKEOVER", "takeover") ?? "1").toLowerCase()),
+			toolsAllowance: number("MINIMINI_TOOLS_ALLOWANCE", "toolsAllowance", nonNegative, "a number >= 0"),
+			imageTokens: number("MINIMINI_IMAGE_TOKENS", "imageTokens", nonNegative, "a number >= 0"),
 		},
-		profile: entry ? String(entry.name ?? entry.match) : undefined,
+		profile,
+		problems,
 	};
 }
-/** Rough allowance for tool schemas, which are not part of the message list. */
-const TOOLS_ALLOWANCE = 2000;
+
+/** Allowance for tool schemas when Pi does not expose them. */
+const DEFAULT_TOOLS_ALLOWANCE = 2000;
+/** Reserve per image when `imageTokens` is not set. A guess: it depends on the model. */
+const DEFAULT_IMAGE_TOKENS = 1200;
+
+export interface Budgets {
+	/** Where a compaction lands. */
+	target: number;
+	/** When one happens (`--hold`). */
+	trigger: number;
+	/** Window minus reservations. */
+	hard: number;
+}
+
+/**
+ * Message-token budgets once `reserved` tokens (system prompt, tool schemas,
+ * images) are taken off the window. Undefined when nothing is left.
+ */
+export function budgets(window: number, S: { trigger: number; target: number }, reserved: number): Budgets | undefined {
+	const hard = Math.floor(window - reserved);
+	if (hard <= 0) return undefined;
+	const target = Math.min(hard, Math.max(1024, Math.floor(window * S.target) - reserved));
+	const trigger = Math.min(hard, Math.max(target, Math.floor(window * S.trigger) - reserved));
+	return { target, trigger, hard };
+}
 
 interface Report {
 	tokens_before: number;
@@ -182,10 +254,30 @@ interface Report {
 	drop_step: number;
 	stability_broken: boolean;
 	micros: number;
+	/** The rest is absent from older binaries. */
+	target?: number;
+	ceiling?: number;
+	target_met?: boolean;
+	within_hard_limit?: boolean;
+	protected_tokens?: number;
+	miss_reason?: "protected_content" | "stages_exhausted";
+	recovered?: boolean;
 }
 
-function runCompactor(settings: Settings, payload: string, args: string[], signal?: AbortSignal): Promise<{ out: string; report?: Report }> {
+type FailureKind = "cancelled" | "process" | "malformed";
+
+/** minimini did not produce a usable result (as opposed to one that misses its budget). */
+class CompactorError extends Error {
+	kind: FailureKind;
+	constructor(kind: FailureKind, message: string) {
+		super(message);
+		this.kind = kind;
+	}
+}
+
+function runCompactor(settings: Settings, payload: string, args: string[], signal?: AbortSignal): Promise<{ out: string; report: Report }> {
 	return new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(new CompactorError("cancelled", "minimini aborted"));
 		const child = spawn(settings.bin, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 		const out: Buffer[] = [];
 		const err: Buffer[] = [];
@@ -205,12 +297,12 @@ function runCompactor(settings: Settings, payload: string, args: string[], signa
 			child.kill();
 			reject(e);
 		};
-		const timer = setTimeout(() => fail(new Error(`minimini timed out after ${settings.timeoutMs}ms`)), settings.timeoutMs);
-		const onAbort = () => fail(new Error("minimini aborted"));
+		const timer = setTimeout(() => fail(new CompactorError("process", `minimini timed out after ${settings.timeoutMs}ms`)), settings.timeoutMs);
+		const onAbort = () => fail(new CompactorError("cancelled", "minimini aborted"));
 		signal?.addEventListener("abort", onAbort, { once: true });
 		child.stdout.on("data", (d: Buffer) => {
 			outBytes += d.length;
-			if (outBytes > maxOut) return fail(new Error("minimini stdout exceeded size limit"));
+			if (outBytes > maxOut) return fail(new CompactorError("malformed", "minimini stdout exceeded size limit"));
 			out.push(d);
 		});
 		child.stderr.on("data", (d: Buffer) => {
@@ -221,20 +313,23 @@ function runCompactor(settings: Settings, payload: string, args: string[], signa
 			if (settled) return;
 			settled = true;
 			cleanup();
-			reject(e);
+			reject(new CompactorError("process", e.message));
 		});
 		child.on("close", (code) => {
 			if (settled) return;
 			settled = true;
 			cleanup();
 			const stderr = Buffer.concat(err).toString("utf8").trim();
-			if (code !== 0) return reject(new Error(`minimini exited ${code}: ${stderr}`));
+			if (code !== 0) return reject(new CompactorError("process", `minimini exited ${code}: ${stderr}`));
 			let report: Report | undefined;
 			const last = stderr.split("\n").pop();
 			try {
 				report = last ? JSON.parse(last) : undefined;
 			} catch {
-				// ignore
+				// reported below
+			}
+			if (typeof report?.tokens_after !== "number" || typeof report.cutoff_step !== "number") {
+				return reject(new CompactorError("malformed", "minimini produced no report"));
 			}
 			resolve({ out: Buffer.concat(out).toString("utf8"), report });
 		});
@@ -262,6 +357,33 @@ function visibleChars(messages: unknown[]): number {
 	return n;
 }
 
+/** Images in the history. minimini passes them through without counting them. */
+function countImages(messages: unknown[]): number {
+	let n = 0;
+	for (const m of messages as Array<Record<string, unknown>>) {
+		if (Array.isArray(m.content)) for (const p of m.content as Array<Record<string, unknown>>) if (p.type === "image") n++;
+	}
+	return n;
+}
+
+/** Estimated tokens of the tool schemas Pi sends, or undefined if this Pi does not expose them. */
+function measureTools(pi: ExtensionAPI): number | undefined {
+	try {
+		const api = pi as unknown as {
+			getAllTools?: () => Array<{ name: string; description?: string; parameters?: unknown }>;
+			getActiveTools?: () => string[];
+		};
+		const all = api.getAllTools?.();
+		if (!Array.isArray(all) || !all.length || all.some((t) => t.parameters === undefined)) return undefined;
+		const names = api.getActiveTools?.();
+		const active = Array.isArray(names) ? all.filter((t) => names.includes(t.name)) : all;
+		// ~3 characters per token, erring high.
+		return Math.ceil(active.reduce((n, t) => n + t.name.length + (t.description ?? "").length + JSON.stringify(t.parameters).length, 0) / 3);
+	} catch {
+		return undefined;
+	}
+}
+
 /** Whether any single tool result is longer than `limit` characters. */
 function hasHugeResult(messages: unknown[], limit: number): boolean {
 	for (const m of messages as Array<Record<string, unknown>>) {
@@ -280,9 +402,15 @@ export default function (pi: ExtensionAPI) {
 	let prevCutoff: number | undefined;
 	let prevDrop: number | undefined;
 
-	const reset = () => {
+	const forget = () => {
 		prevCutoff = undefined;
 		prevDrop = undefined;
+	};
+	// The last request stayed above its budget even after a retry.
+	let budgetMissed = false;
+	const reset = () => {
+		forget();
+		budgetMissed = false;
 	};
 	// A new session, or Pi's own compaction, renumbers the history.
 	pi.on("session_start", reset);
@@ -300,8 +428,9 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_before_compact", (event, ctx) => {
 		if (event.reason !== "threshold") return;
 		// Without a context window minimini does nothing, and after a failed run
-		// it is not managing the context: leave Pi's own compaction as the net.
-		if (!ctx?.model?.contextWindow || compactorFailed) return;
+		// or an unmet budget it is not managing the context: leave Pi's own
+		// compaction as the net.
+		if (!ctx?.model?.contextWindow || compactorFailed || budgetMissed) return;
 		const { settings: S } = resolveSettings(ctx?.model as ModelLike | undefined, LOCAL, process.env);
 		if (!S.takeover) return;
 		if (S.debug) ctx?.ui?.notify?.("minimini: skipped Pi's own threshold compaction (minimini manages the context)", "info");
@@ -310,12 +439,14 @@ export default function (pi: ExtensionAPI) {
 	let activeKey: string | undefined;
 	// The last minimini run failed (missing binary, timeout, bad output).
 	let compactorFailed = false;
+	// Unknown image cost already pointed out for this model.
+	let imagesFlagged = false;
 
 	pi.on("context", async (event, ctx) => {
 		const window = ctx.model?.contextWindow;
 		if (!window) return;
 
-		const { settings: S, profile } = resolveSettings(ctx.model as ModelLike | undefined, LOCAL, process.env);
+		const { settings: S, profile, problems } = resolveSettings(ctx.model as ModelLike | undefined, LOCAL, process.env);
 		// Settings follow the model: when the model or its profile changes
 		// (also without a model_select event, e.g. a restored session), the old
 		// boundaries belong to another cache.
@@ -323,59 +454,135 @@ export default function (pi: ExtensionAPI) {
 		if (key !== activeKey) {
 			if (activeKey !== undefined) reset();
 			activeKey = key;
+			imagesFlagged = false;
+			const bad = localError ? [localError, ...problems] : problems;
+			if (bad.length) ctx.ui.notify(`minimini settings: ${bad.join("; ")}`, "warning");
 			if (S.debug) ctx.ui.notify(`minimini: ${profile ? `profile "${profile}"` : "default settings"} for ${key.split("|")[0]}${S.config ? ` (${S.config})` : ""}`, "info");
 		}
 
-		const payload = JSON.stringify({ messages: event.messages });
+		// Room for what minimini does not count, deducted once, here.
+		const images = countImages(event.messages);
+		const imageTokens = images * (S.imageTokens ?? DEFAULT_IMAGE_TOKENS);
+		if (images && S.imageTokens === undefined && !imagesFlagged) {
+			imagesFlagged = true;
+			ctx.ui.notify(`minimini: image cost is unknown for this model, reserving ${DEFAULT_IMAGE_TOKENS} tokens each (setting imageTokens)`, "info");
+		}
+		const system = Math.ceil((ctx.getSystemPrompt()?.length ?? 0) / 4);
+		const tools = S.toolsAllowance ?? measureTools(pi) ?? DEFAULT_TOOLS_ALLOWANCE;
+		const reserved = system + tools + imageTokens;
+		const B = budgets(window, S, reserved);
+
+		// Pi's threshold compaction is allowed again until a request fits. Say so
+		// once per streak, not on every request.
+		const missed = (why: string) => {
+			forget();
+			if (!budgetMissed || S.debug) ctx.ui.notify(`minimini: ${why}. Pi's own compaction is allowed until a request fits.`, "warning");
+			budgetMissed = true;
+		};
+		if (!B) {
+			missed(`the system prompt, tools and images need about ${reserved} tokens, which leaves nothing of the ${window}-token window for messages`);
+			return;
+		}
+
 		// Size of what is about to be sent. Pi's getContextUsage() reports the
 		// LAST request, which minimini already shrank, while Pi's stored
 		// history keeps growing - so after a reload/restart (no saved
 		// boundaries) usage alone would skip compaction and overflow the
 		// window. Estimate the outgoing size directly (~3 chars per token,
 		// erring high) and take the larger.
-		const estimate = visibleChars(event.messages) / 3;
+		const estimate = visibleChars(event.messages) / 3 + imageTokens;
 		const used = Math.max(ctx.getContextUsage()?.tokens ?? 0, estimate);
 		// Fast path: below the trigger and not yet compacting — no process spawn.
-		if (prevCutoff === undefined && used < window * S.trigger && !(S.capChars && hasHugeResult(event.messages, S.capChars))) return;
+		if (prevCutoff === undefined && used < window * S.trigger && !(S.capChars && hasHugeResult(event.messages, S.capChars))) {
+			budgetMissed = false;
+			return;
+		}
 
-		const system = Math.ceil((ctx.getSystemPrompt()?.length ?? 0) / 4);
-		const target = Math.max(1024, Math.floor(window * S.target) - system - TOOLS_ALLOWANCE);
-		const args = ["compact", "--mode", "stable", "--target", String(target), "--report", "-"];
-		if (prevCutoff !== undefined) args.push("--prev-cutoff", String(prevCutoff));
-		if (prevDrop !== undefined) args.push("--prev-drop", String(prevDrop));
+		const payload = JSON.stringify({ messages: event.messages });
 		// Hysteresis: land at the target, but keep the boundaries (and with them
 		// the server's prompt cache) until the prompt is back at the trigger level.
-		if (S.hold && S.trigger > S.target) {
-			args.push("--hold", String(Math.max(target, Math.floor(window * S.trigger) - system - TOOLS_ALLOWANCE)));
-		}
-		if (S.config) args.push("--config", S.config);
+		const available = S.hold ? B.trigger : B.target;
+		const common = ["--target", String(B.target), "--hard-limit", String(B.hard), "--report", "-"];
+		if (S.config) common.push("--config", S.config);
+		const args = ["compact", "--mode", "stable", ...common];
+		if (prevCutoff !== undefined) args.push("--prev-cutoff", String(prevCutoff));
+		if (prevDrop !== undefined) args.push("--prev-drop", String(prevDrop));
+		if (available > B.target) args.push("--hold", String(available));
+
+		type Messages = typeof event.messages;
+		const invoke = async (a: string[]): Promise<{ messages: Messages; report: Report }> => {
+			const { out, report } = await runCompactor(S, payload, a, ctx.signal);
+			let messages: unknown;
+			try {
+				messages = (JSON.parse(out) as { messages?: unknown }).messages;
+			} catch {
+				// reported below
+			}
+			if (!Array.isArray(messages)) throw new CompactorError("malformed", "minimini produced no message list");
+			return { messages: messages as Messages, report };
+		};
+		const fits = (r: Report) => r.tokens_after <= available;
 
 		try {
-			const { out, report } = await runCompactor(S, payload, args, ctx.signal);
+			let best = await invoke(args);
 			compactorFailed = false;
+			if (!fits(best.report)) {
+				// Checked before the "nothing changed" shortcut: an unchanged result
+				// can still be too big. Budget mode is not bound to a stable prefix,
+				// so it can reach further; try it once, unless protected content alone
+				// is over the budget or minimini already fell back to it by itself.
+				const hopeless = (best.report.protected_tokens ?? 0) > available;
+				let retried = false;
+				if (!hopeless && !best.report.recovered) {
+					try {
+						const retry = await invoke(["compact", "--mode", "budget", ...common]);
+						if (retry.report.tokens_after < best.report.tokens_after) best = retry;
+						retried = true;
+					} catch (e) {
+						if ((e as CompactorError).kind === "cancelled") throw e;
+						compactorFailed = true;
+						ctx.ui.notify(`minimini: retry in budget mode failed: ${(e as Error).message}`, "warning");
+					}
+				}
+				const { tokens_after: after, tokens_before: before } = best.report;
+				if (!fits(best.report)) {
+					missed(
+						`about ${after} message tokens, but only ${available} are available${hopeless ? " and protected content alone is larger" : retried ? ", also after a retry in budget mode" : ""}`,
+					);
+					// Still send the smaller history; it is closer to fitting.
+					return after < before ? { messages: best.messages } : undefined;
+				}
+				// The stable boundaries describe a rendering that was not sent.
+				forget();
+				budgetMissed = false;
+				if (S.debug) ctx.ui.notify(`minimini: ${before} → ${after} tokens (budget mode fallback, cache prefix moved)`, "info");
+				return { messages: best.messages };
+			}
+			budgetMissed = false;
+			const { messages, report } = best;
 			// Nothing to do yet (under the goal, no boundaries): leave Pi's list
 			// untouched and keep using the fast path.
-			if (report && report.cutoff_step === 0 && report.drop_step === 0 && report.tokens_after === report.tokens_before) {
-				return;
-			}
-			const parsed = JSON.parse(out) as { messages: typeof event.messages };
+			if (report.cutoff_step === 0 && report.drop_step === 0 && report.tokens_after === report.tokens_before) return;
 			// Notify only when a boundary moves (that is when the prompt cache
 			// is invalidated); every other request reuses the same prefix.
-			const moved = report && (report.cutoff_step !== prevCutoff || report.drop_step !== prevDrop);
-			if (report) {
+			const moved = report.cutoff_step !== prevCutoff || report.drop_step !== prevDrop;
+			if (report.recovered) forget();
+			else {
 				prevCutoff = report.cutoff_step;
 				prevDrop = report.drop_step;
 			}
-			if (S.debug && report && moved) {
+			if (S.debug && moved) {
 				ctx.ui.notify(
 					`minimini: ${report.tokens_before} → ${report.tokens_after} tokens (cutoff ${report.cutoff_step}, drop ${report.drop_step}, ${(report.micros / 1000).toFixed(1)} ms${report.stability_broken ? ", cache prefix moved" : ""})`,
 					"info",
 				);
 			}
-			return { messages: parsed.messages };
+			return { messages };
 		} catch (e) {
+			// The user cancelled the request: nothing failed, nothing to report.
+			if ((e as CompactorError).kind === "cancelled") return;
 			// Never block the agent: fall back to the uncompacted context.
-			if (!ctx.signal?.aborted) compactorFailed = true;
+			compactorFailed = true;
 			ctx.ui.notify(`minimini failed, sending full context: ${(e as Error).message}`, "warning");
 			return;
 		}

@@ -104,6 +104,9 @@ pub struct Message<'a> {
 pub struct Conversation<'a> {
     pub messages: Vec<Message<'a>>,
     pub items: Vec<Item<'a>>,
+    /// Content parts that carry no countable text (images, ...). They pass
+    /// through untouched and are not in any token total.
+    pub uncounted_parts: u32,
 }
 
 impl<'a> Conversation<'a> {

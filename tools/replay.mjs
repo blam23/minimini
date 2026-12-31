@@ -63,7 +63,7 @@ writeFileSync(join(dir, "local.json"), JSON.stringify(local));
 process.env.MINIMINI_LOCAL = join(dir, "local.json");
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 process.env.MINIMINI_BIN = BIN;
-for (const k of ["MINIMINI_CONFIG", "MINIMINI_TRIGGER", "MINIMINI_TARGET", "MINIMINI_CAP_CHARS", "MINIMINI_DEBUG", "MINIMINI_HOLD"]) delete process.env[k];
+for (const k of ["MINIMINI_CONFIG", "MINIMINI_TRIGGER", "MINIMINI_TARGET", "MINIMINI_CAP_CHARS", "MINIMINI_DEBUG", "MINIMINI_HOLD", "MINIMINI_TOOLS_ALLOWANCE", "MINIMINI_IMAGE_TOKENS"]) delete process.env[k];
 const { default: ext } = await import(new URL(`file:///${join(ROOT, "integrations", "pi", "minimini.ts").replace(/\\/g, "/")}`).href);
 
 function countTokens(messages) {

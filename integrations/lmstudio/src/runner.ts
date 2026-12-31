@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Report } from "./core";
+import { CompactorError, type Report } from "./core";
 
 declare const __dirname: string | undefined;
 
@@ -58,6 +58,7 @@ export function runCompactor(
 	signal?: AbortSignal,
 ): Promise<{ out: string; report: Report }> {
 	return new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(new CompactorError("cancelled", "minimini aborted"));
 		const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 		const out: Buffer[] = [];
 		const err: Buffer[] = [];
@@ -76,27 +77,28 @@ export function runCompactor(
 				child.kill();
 				reject(e);
 			});
-		const timer = setTimeout(() => fail(new Error(`minimini timed out after ${timeoutMs}ms`)), timeoutMs);
-		const onAbort = () => fail(new Error("minimini aborted"));
+		const timer = setTimeout(() => fail(new CompactorError("process", `minimini timed out after ${timeoutMs}ms`)), timeoutMs);
+		const onAbort = () => fail(new CompactorError("cancelled", "minimini aborted"));
 		signal?.addEventListener("abort", onAbort, { once: true });
 		child.stdout.on("data", (d: Buffer) => {
 			outBytes += d.length;
-			if (outBytes > maxOut) return fail(new Error("minimini output exceeded size limit"));
+			if (outBytes > maxOut) return fail(new CompactorError("malformed", "minimini output exceeded size limit"));
 			out.push(d);
 		});
 		child.stderr.on("data", (d: Buffer) => {
 			if (err.reduce((n, b) => n + b.length, 0) < 1 << 20) err.push(d);
 		});
-		child.on("error", (e) => done(() => reject(e)));
+		child.on("error", (e) => done(() => reject(new CompactorError("process", e.message))));
 		child.on("close", (code) =>
 			done(() => {
 				const stderr = Buffer.concat(err).toString("utf8").trim();
-				if (code !== 0) return reject(new Error(`minimini exited ${code}: ${stderr.slice(0, 500)}`));
+				if (code !== 0) return reject(new CompactorError("process", `minimini exited ${code}: ${stderr.slice(0, 500)}`));
 				try {
 					const report = JSON.parse(stderr.split("\n").pop() ?? "") as Report;
+					if (typeof report?.tokens_after !== "number" || typeof report.cutoff_step !== "number") throw new Error("not a report");
 					resolve({ out: Buffer.concat(out).toString("utf8"), report });
 				} catch {
-					reject(new Error("minimini produced no report"));
+					reject(new CompactorError("malformed", "minimini produced no report"));
 				}
 			}),
 		);
